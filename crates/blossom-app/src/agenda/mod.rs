@@ -18,7 +18,8 @@ use blossom_index::calendar::{Calendar, Item, Kind};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use chrono_tz::Tz;
 use iced::widget::{
-    Column, button, checkbox, column, container, row, rule, scrollable, space, text, tooltip,
+    Column, button, checkbox, column, container, responsive, row, rule, scrollable, space, text,
+    tooltip,
 };
 use iced::{Color, Element, Fill, Theme};
 use serde::{Deserialize, Serialize};
@@ -271,6 +272,7 @@ pub fn month_end(d: NaiveDate) -> NaiveDate {
 }
 
 /// Everything the agenda view reads.
+#[derive(Clone)]
 pub struct View<'a> {
     /// The days asked for, once they came.
     pub calendar: Option<&'a Calendar>,
@@ -430,6 +432,31 @@ pub fn focus_ring(theme: &Theme) -> iced::Border {
     }
 }
 
+/// The month strip (Week and Month) and the timeline, each with a rule.
+fn upper<'a>(cal: &'a Calendar, v: &View<'a>) -> Vec<Element<'a, Message>> {
+    let mut parts: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(months) = v.place.strip() {
+        parts.push(month::strip(months, cal, v));
+        parts.push(rule::horizontal(1).into());
+    }
+    parts.push(timeline::view(cal, v));
+    parts.push(rule::horizontal(1).into());
+    parts
+}
+
+/// The week: strip, timeline and day headers scroll in the top part (at
+/// most half of `height`), the hour grid fills the rest.
+fn week_page<'a>(cal: &'a Calendar, v: &View<'a>, height: f32) -> Element<'a, Message> {
+    let mut parts = upper(cal, v);
+    parts.push(week::head(cal, v));
+    let v2 = v.clone();
+    column![
+        container(scrollable(Column::with_children(parts))).max_height(height * 0.5),
+        responsive(move |size| week::grid(cal, &v2, week::hour_for(size.height))),
+    ]
+    .into()
+}
+
 /// The whole agenda pane.
 pub fn view<'a>(v: &View<'a>) -> Element<'a, Message> {
     let top: Element<'a, Message> = if v.place.menu {
@@ -440,25 +467,19 @@ pub fn view<'a>(v: &View<'a>) -> Element<'a, Message> {
     let Some(cal) = v.calendar else {
         return column![top, placeholder("Loading the agenda…")].into();
     };
-    let mut parts: Vec<Element<'a, Message>> = Vec::new();
-    if let Some(months) = v.place.strip() {
-        parts.push(month::strip(months, cal, v));
-        parts.push(rule::horizontal(1).into());
-    }
-    parts.push(timeline::view(cal, v));
-    parts.push(rule::horizontal(1).into());
-    let body: Element<'a, Message> = match v.place.scope {
-        Scope::Week => week::view(cal, v),
-        Scope::Month => month::grid(cal, v),
-        Scope::Quarter | Scope::Year => month::many(cal, v),
+    let body: Element<'a, Message> = if v.place.scope == Scope::Week {
+        // The hour grid fills the window below the rest (S06 R8).
+        let v = v.clone();
+        responsive(move |size| week_page(cal, &v, size.height)).into()
+    } else {
+        let mut parts = upper(cal, v);
+        parts.push(match v.place.scope {
+            Scope::Month => month::grid(cal, v),
+            _ => month::many(cal, v),
+        });
+        scrollable(Column::with_children(parts)).height(Fill).into()
     };
-    parts.push(body);
-    let page: Element<'a, Message> = column![
-        top,
-        rule::horizontal(1),
-        scrollable(Column::with_children(parts)).height(Fill)
-    ]
-    .into();
+    let page: Element<'a, Message> = column![top, rule::horizontal(1), body].into();
     match focused_card(cal, v) {
         Some(card) => iced::widget::stack![page, card].into(),
         None => page,

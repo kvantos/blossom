@@ -1,0 +1,114 @@
+//! Dragging a heading from the outline onto a file in the sidebar moves it
+//! there (spec S13 R6–R9). iced has no drag and drop between widgets, so
+//! the app tracks it: rows report the pointer entering and leaving them,
+//! a window-wide listener reports presses, releases and (only while a drag
+//! may start) moves. A press on a heading arms a drag; it starts once the
+//! pointer has moved [`THRESHOLD`] away, so a click still just selects.
+
+use iced::Point;
+
+use blossom_vault::ops::HeadingRef;
+
+/// How far the pointer moves, in logical pixels, before a press is a drag.
+pub const THRESHOLD: f32 = 6.0;
+
+/// A pointer event from the window-wide listener.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    /// The left button went down.
+    Pressed,
+    /// The left button went up.
+    Released,
+    /// The pointer moved (sent only while a drag is armed).
+    Moved(Point),
+}
+
+/// A heading being dragged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drag {
+    /// The heading.
+    pub heading: HeadingRef,
+    /// Where the pointer was first seen after the press.
+    start: Option<Point>,
+    /// Where it is now.
+    pub at: Option<Point>,
+    /// Moved far enough to count as a drag.
+    pub active: bool,
+}
+
+impl Drag {
+    /// A press on `heading`: armed, not dragging yet.
+    #[must_use]
+    pub fn armed(heading: HeadingRef) -> Drag {
+        Drag {
+            heading,
+            start: None,
+            at: None,
+            active: false,
+        }
+    }
+
+    /// The pointer moved to `p`.
+    pub fn moved(&mut self, p: Point) {
+        let start = *self.start.get_or_insert(p);
+        self.at = Some(p);
+        if start.distance(p) >= THRESHOLD {
+            self.active = true;
+        }
+    }
+
+    /// The file a release over `hovered` moves the heading to: none unless
+    /// dragging, over a file, and that file isn't the heading's own (R8).
+    #[must_use]
+    pub fn target<'a>(&self, hovered: Option<&'a str>) -> Option<&'a str> {
+        hovered.filter(|f| self.active && *f != self.heading.path)
+    }
+}
+
+/// Keeps `hovered` in step with a row's enter (`inside`) or leave message.
+/// A leave only clears its own row: the next row's enter may come first.
+pub fn hover<T: PartialEq>(hovered: &mut Option<T>, row: T, inside: bool) {
+    if inside {
+        *hovered = Some(row);
+    } else if hovered.as_ref() == Some(&row) {
+        *hovered = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heading() -> HeadingRef {
+        HeadingRef {
+            path: "a.org".into(),
+            index: 0,
+            title: "one".into(),
+        }
+    }
+
+    #[test]
+    fn starts_after_the_threshold_and_skips_its_own_file() {
+        let mut d = Drag::armed(heading());
+        assert_eq!(d.target(Some("b.org")), None, "a click isn't a drag");
+        d.moved(Point::new(10.0, 10.0));
+        d.moved(Point::new(13.0, 12.0));
+        assert!(!d.active);
+        d.moved(Point::new(17.0, 10.0));
+        assert!(d.active);
+        assert_eq!(d.target(Some("b.org")), Some("b.org"));
+        assert_eq!(d.target(Some("a.org")), None);
+        assert_eq!(d.target(None), None);
+    }
+
+    #[test]
+    fn a_leave_clears_only_its_own_row() {
+        let mut h = None;
+        hover(&mut h, 1, true);
+        hover(&mut h, 2, true);
+        hover(&mut h, 1, false);
+        assert_eq!(h, Some(2));
+        hover(&mut h, 2, false);
+        assert_eq!(h, None);
+    }
+}

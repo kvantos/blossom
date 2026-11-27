@@ -7,7 +7,7 @@ so Emacs, git and Syncthing keep working on the same files. It comes as two
 programs:
 
 - `blossom`, the desktop app: outline, reading view, section editor, agenda,
-  capture, refile and archive, inline images and diagrams.
+  capture, moving notes between files, archive, inline images and diagrams.
 - `blsm`, the command-line tool: search, agenda, capture and todo lists.
 
 ## Install
@@ -115,6 +115,24 @@ model = "multilingual"        # about 100 languages (488 MB)
 # api_key_env = "OPENAI_API_KEY"   # the variable that holds the key, if one is needed
 ```
 
+### Files
+
+The sidebar lists your `.org` files, by name (folders first) or with the
+most recently changed first; the choice under the folder name is remembered
+for each notes folder. When the list is longer than the window, **Show
+more** opens the rest.
+
+### Capturing and moving notes
+
+**Capture** in the top bar (Ctrl+Shift+N, ⌘N) starts a new entry in the
+file you have open, at its end; with no file open it goes to `inbox.org`.
+The file picker at the top of the entry changes where it goes. Templates in
+`config.toml` that name their own file (such as the journal) keep it.
+
+To move a heading, with everything under it, to another file, drag it from
+the outline onto the file in the sidebar, or use **Move to…** above the note
+to put it in another file or under another heading. Both can be undone.
+
 ### Agenda
 
 **Agenda** in the top bar shows a week (an hour grid), a month, a quarter or
@@ -126,6 +144,14 @@ moves through the items, Enter shows an item's card and Enter again opens it,
 Esc hides the card. The files menu at the end of
 the toolbar shows all files or only the ones you tick. Week start, working hours and up
 to two extra time zones are under **Settings → Agenda**.
+
+### Messages
+
+Messages appear on one line at the bottom of the window and fade after a few
+seconds; nothing pops up. After moving, archiving or capturing, the line
+offers **Undo** until the next message. **Log** at the right end (or `~`, or
+Ctrl+Shift+M) opens every message since Blossom started, where you can select
+and copy text, copy it all, or save it to a file.
 
 ### Settings
 
@@ -152,6 +178,7 @@ for editing (Emacs keys such as Ctrl+A, Ctrl+E and Ctrl+K are on by default;
 | Search             | Ctrl+Shift+F     | ⇧⌘F   |
 | Settings           | Ctrl+,           | ⌘,    |
 | Show/hide sidebar  | Ctrl+\\          | ⌘\\    |
+| Message log        | Ctrl+Shift+M or ~ | ⇧⌘M or ~ |
 | Undo / redo        | Ctrl+Z / Ctrl+Shift+Z | ⌘Z / ⇧⌘Z |
 | Quit               | Ctrl+Q           | ⌘Q    |
 

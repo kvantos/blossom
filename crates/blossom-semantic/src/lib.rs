@@ -32,7 +32,7 @@ use blossom_vault::config::SemanticConfig;
 #[cfg(feature = "builtin-model")]
 pub use bert::{BertEmbedder, MAX_TOKENS};
 #[cfg(feature = "builtin-model")]
-pub use download::{DownloadProgress, download};
+pub use download::{DownloadProgress, Step, download};
 pub use model::{Model, ModelFile, Pooling};
 pub use server::{DEFAULT_MODEL, DEFAULT_URL, ServerEmbedder, ServerSettings};
 pub use store::{Hit, Progress, SyncReport, VectorStore};

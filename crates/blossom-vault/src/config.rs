@@ -140,6 +140,11 @@ pub struct Template {
     pub target: Target,
     /// The template text.
     pub template: String,
+    /// The app files the entry in the open file instead of `file`: true for
+    /// the built-in Note and TODO, and for a configured template with no
+    /// `file` whose target is the top or bottom (a heading or date tree
+    /// names a place in its own file). `blsm` has no open file and ignores it.
+    pub follows_open_file: bool,
 }
 
 impl Config {
@@ -199,6 +204,7 @@ impl Config {
                 key: key.into(),
                 name: name.into(),
                 file,
+                follows_open_file: target == Target::Bottom,
                 target,
                 template: template.into(),
             };
@@ -278,6 +284,8 @@ impl Config {
                     c.name.clone()
                 },
                 file: c.file.clone().unwrap_or_else(|| self.inbox()),
+                follows_open_file: c.file.is_none()
+                    && matches!(target, Target::Top | Target::Bottom),
                 target,
                 template: c.template.clone(),
             });
@@ -421,6 +429,25 @@ mod tests {
         let c = Config::default();
         let keys: Vec<String> = c.templates().unwrap().into_iter().map(|t| t.key).collect();
         assert_eq!(keys, ["n", "t", "j"]);
+        // S13 R1, R2: Note and TODO follow the open file, the journal doesn't.
+        let follows: Vec<bool> = c
+            .templates()
+            .unwrap()
+            .iter()
+            .map(|t| t.follows_open_file)
+            .collect();
+        assert_eq!(follows, [true, true, false]);
+        let c: Config = toml::from_str(
+            "[[capture]]\nkey = \"a\"\n[[capture]]\nkey = \"b\"\nfile = \"x.org\"\n[[capture]]\nkey = \"c\"\ntarget = \"top\"\n",
+        )
+        .unwrap();
+        let follows: Vec<bool> = c
+            .templates()
+            .unwrap()
+            .iter()
+            .map(|t| t.follows_open_file)
+            .collect();
+        assert_eq!(follows, [true, false, true]);
         let c: Config = toml::from_str(
             "inbox = \"in.org\"\n[[capture]]\nkey = \"p\"\ntarget = \"heading\"\nheading = \"Projects / Blossom\"\ntemplate = \"* %?\"\n[[capture]]\nkey = \"w\"\nname = \"Week\"\nfile = \"j.org\"\ntarget = \"datetree\"\ntree = \"week\"\n",
         )
@@ -428,6 +455,10 @@ mod tests {
         let t = c.templates().unwrap();
         assert_eq!(t[0].file, "in.org");
         assert_eq!(t[0].name, "p");
+        assert!(
+            !t[0].follows_open_file,
+            "a heading target stays in its file"
+        );
         assert_eq!(
             t[0].target,
             Target::Heading {

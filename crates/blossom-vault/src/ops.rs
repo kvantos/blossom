@@ -314,8 +314,8 @@ impl Vault {
         to: Option<&HeadingRef>,
     ) -> Result<Outcome, OpError> {
         let label = match to {
-            Some(t) => format!("Refiled under {}", t.title),
-            None => format!("Refiled to {to_file}"),
+            Some(t) => format!("Moved under {}", t.title),
+            None => format!("Moved to {to_file}"),
         };
         if self.same_file(to_file, &h.path) {
             let mut l = self.load_heading(h)?;

@@ -120,6 +120,7 @@ mod tests {
             headings: 0,
             open_tasks: 0,
             conflict: false,
+            modified_ns: 0,
         }
     }
 

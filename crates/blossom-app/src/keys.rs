@@ -14,6 +14,7 @@
 //! | Search       | Ctrl+Shift+F | ⇧⌘F   |
 //! | Settings     | Ctrl+,       | ⌘,    |
 //! | Sidebar      | Ctrl+\       | ⌘\    |
+//! | Message log  | Ctrl+Shift+M (or ~) | ⇧⌘M (or ~) |
 //! | Undo / redo  | Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) | ⌘Z / ⇧⌘Z |
 //! | Quit         | Ctrl+Q       | ⌘Q    |
 //!
@@ -34,6 +35,8 @@ pub enum AppKey {
     Search,
     Settings,
     Sidebar,
+    /// Open or close the message log.
+    Log,
     Undo,
     Redo,
     Quit,
@@ -60,6 +63,7 @@ impl AppKey {
             AppKey::Search => (true, "F"),
             AppKey::Settings => (false, ","),
             AppKey::Sidebar => (false, "\\"),
+            AppKey::Log => (true, "M"),
             AppKey::Undo => (false, "Z"),
             AppKey::Redo => (true, "Z"),
             AppKey::Quit => (false, "Q"),
@@ -102,6 +106,7 @@ pub fn app_key(key: &Key, physical: Physical, m: Modifiers) -> Option<AppKey> {
         ('v', _) if moved => AppKey::PasteImage,
         ('a', true) => AppKey::Agenda,
         ('f', true) => AppKey::Search,
+        ('m', true) => AppKey::Log,
         (',', false) => AppKey::Settings,
         ('\\', false) => AppKey::Sidebar,
         ('z', false) => AppKey::Undo,
@@ -136,6 +141,7 @@ mod tests {
         assert_eq!(k("V", both), Some(AppKey::PasteImage));
         assert_eq!(k("A", both), Some(AppKey::Agenda));
         assert_eq!(k("F", both), Some(AppKey::Search));
+        assert_eq!(k("M", both), Some(AppKey::Log));
         assert_eq!(k("Z", both), Some(AppKey::Redo));
         assert_eq!(k(",", ctrl), Some(AppKey::Settings));
         assert_eq!(k("\\", ctrl), Some(AppKey::Sidebar));

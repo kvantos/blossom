@@ -273,6 +273,23 @@ pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
+/// A sidebar file that a dragged heading would be moved to: an accent
+/// outline and a light fill (S13 R6).
+#[must_use]
+pub fn drop_target(theme: &Theme, _status: button::Status) -> button::Style {
+    let p = theme.extended_palette();
+    button::Style {
+        background: Some(Background::Color(p.primary.weak.color.scale_alpha(0.5))),
+        text_color: p.background.base.text,
+        border: Border {
+            radius: 4.0.into(),
+            width: 1.5,
+            color: p.primary.base.color,
+        },
+        ..button::Style::default()
+    }
+}
+
 /// Code text colour in the editor.
 #[must_use]
 pub fn code_ink(theme: &Theme) -> Color {
@@ -329,15 +346,6 @@ pub fn modal(theme: &Theme) -> container::Style {
             offset: iced::Vector::new(0.0, 4.0),
             blur_radius: 18.0,
         },
-        ..container::Style::default()
-    }
-}
-
-/// The bar that reports an operation, with its Undo.
-pub fn notice(theme: &Theme) -> container::Style {
-    let p = theme.palette();
-    container::Style {
-        background: Some(Background::Color(mix(p.background, p.primary, 0.15))),
         ..container::Style::default()
     }
 }

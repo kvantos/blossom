@@ -11,7 +11,7 @@
 //!
 //! The agenda replaces the outline and read view when chosen in the sidebar.
 //! Operations that may touch other files (checking off agenda entries,
-//! capture, refile, archive) run in the worker as an [`Op`]; the notice bar
+//! capture, refile, archive) run in the worker as an [`Op`]; the message line
 //! then offers to undo them, which restores the files only if nothing
 //! changed them since.
 //!
@@ -24,30 +24,33 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use blossom_core::editing;
 use blossom_core::render::Span;
 use blossom_core::{Document, EditError, Heading, PlanningKind, Timestamp};
 use blossom_index::calendar::Calendar;
 use blossom_vault::Revision;
-use blossom_vault::ops::{Change, HeadingRef};
+use blossom_vault::ops::HeadingRef;
 use chrono::{Datelike, NaiveDate, NaiveTime};
 use iced::keyboard::{self, Key};
 use iced::theme::Mode;
 use iced::widget::text_editor::{Action, Edit};
 use iced::widget::{
-    Column, button, column, container, pick_list, row, rule, scrollable, space, text, text_editor,
-    text_input,
+    Column, button, column, container, mouse_area, pick_list, row, rule, scrollable, space, stack,
+    text, text_editor, text_input,
 };
-use iced::{Element, Fill, Font, Length, Subscription, Task, Theme, font, window};
+use iced::{Element, Fill, Font, Length, Subscription, Task, Theme, font, mouse, window};
 
 use crate::agenda;
 use crate::capture_editor::{self, CaptureEditor};
+use crate::drag::{self, Drag, Pointer};
 use crate::draw::{self, DiagramEditor};
 use crate::editor::{self, Command};
 use crate::file::{DiskCopy, DiskState, Group, OpenFile, SectionEditor, Selected};
 use crate::fonts;
 use crate::keys::{self, AppKey};
+use crate::log::{self, Log};
 use crate::meaning;
 use crate::newfile::{self, NewFile, NewFileMsg};
 use crate::outline;
@@ -120,7 +123,10 @@ pub struct App {
     file: Option<OpenFile>,
     /// Disk state of files with unsaved or conflicting edits, and of the open file.
     disk: HashMap<String, DiskState>,
-    status: Option<String>,
+    /// Every message, and the line at the bottom (S12).
+    log: Log,
+    /// The log panel's text, kept while it is open.
+    log_content: text_editor::Content,
     /// Closing: waiting for the worker to write pending saves.
     closing: bool,
     /// A vault to open once the flushes of the current one are done.
@@ -157,7 +163,6 @@ pub struct App {
     /// After a worker restart: the file to show again and the message.
     restarted: Option<(Option<(String, Selected)>, String)>,
     /// The last operation's message, and its changes while it can be undone.
-    notice: Option<(String, Option<Vec<Change>>)>,
     /// Capture, while open.
     capture: Option<CaptureEditor>,
     /// A capture or diagram save was sent and its result is awaited.
@@ -166,6 +171,17 @@ pub struct App {
     refile: Option<RefilePicker>,
     /// The diagram editor, while open.
     diagram: Option<DiagramEditor>,
+    /// The outline heading under the pointer.
+    hover_heading: Option<usize>,
+    /// The sidebar file under the pointer.
+    hover_file: Option<String>,
+    /// A heading pressed on or being dragged to a sidebar file.
+    drag: Option<Drag>,
+    /// Dragging the log panel's top edge: the pointer's first height
+    /// (once seen) and the panel's height when the drag began.
+    log_resize: Option<(Option<f32>, f32)>,
+    /// The sidebar shows every file, past what fits (S18 R3).
+    files_expanded: bool,
 }
 
 /// A save whose result closes its panel.
@@ -251,8 +267,28 @@ pub enum Message {
     Key(keyboard::Event),
     /// The window's close button.
     CloseRequested,
-    /// Hide the status line.
-    DismissStatus,
+    /// A second passed while the message line may fade.
+    Tick,
+    /// Open or close the message log (`~`, Ctrl+Shift+M, the line's button).
+    ToggleLog,
+    /// Selecting and scrolling in the log (edits are ignored).
+    LogAction(Action),
+    /// Copy the whole log.
+    CopyLog,
+    /// Empty the log.
+    ClearLog,
+    /// Save the log to a file the user picks.
+    SaveLog,
+    /// The log's filter text.
+    LogFilter(String),
+    /// Order the sidebar's files.
+    SortFiles(tree::Sort),
+    /// Show every file in the sidebar (`true`) or only what fits.
+    ExpandFiles(bool),
+    /// The log panel's top edge was pressed: resizing starts.
+    LogResize,
+    /// The log was saved (`None`: the dialog was cancelled).
+    LogSaved(Result<Option<PathBuf>, String>),
     /// The screenshot hook's capture.
     Shot(iced::window::Screenshot),
     /// Show the agenda.
@@ -281,8 +317,12 @@ pub enum Message {
     Run(Op),
     /// Undo the last operation.
     UndoOp,
-    /// Hide the notice bar.
-    DismissNotice,
+    /// The pointer entered (`true`) or left an outline heading.
+    HoverHeading(usize, bool),
+    /// The pointer entered (`true`) or left a sidebar file.
+    HoverFile(String, bool),
+    /// A press, release or (while a drag is armed) move anywhere.
+    Pointer(Pointer),
     /// Open the capture panel.
     OpenCapture,
     /// The Settings panel.
@@ -293,6 +333,8 @@ pub enum Message {
     NewFile(NewFileMsg),
     /// Capture: choose a template, by its label.
     CaptureTemplate(String),
+    /// Capture: file the entry in this file instead.
+    CaptureFile(String),
     /// Capture: answer prompt N.
     CaptureAnswer(usize, String),
     /// Capture: save.
@@ -354,7 +396,7 @@ impl App {
             .and_then(|p| p.search.clone())
             .unwrap_or_default();
         let search_meaning = shot.as_ref().is_some_and(|p| p.meaning);
-        let app = App {
+        let mut app = App {
             system: Mode::None,
             settings,
             config,
@@ -379,7 +421,8 @@ impl App {
             collapsed_folders: HashSet::new(),
             file: None,
             disk: HashMap::new(),
-            status: (!problems.is_empty()).then(|| config_problem(&problems.join("; "))),
+            log: Log::default(),
+            log_content: text_editor::Content::new(),
             closing: false,
             opening: None,
             flushes: 0,
@@ -410,12 +453,19 @@ impl App {
             worker_runs: 0,
             worker_failed: false,
             restarted: None,
-            notice: None,
             capture: None,
             awaiting: Awaiting::Nothing,
             refile: None,
             diagram: None,
+            hover_heading: None,
+            hover_file: None,
+            drag: None,
+            log_resize: None,
+            files_expanded: false,
         };
+        if !problems.is_empty() {
+            app.say(config_problem(&problems.join("; ")));
+        }
         if forced.is_some() {
             return (app, Task::none());
         }
@@ -579,7 +629,7 @@ impl App {
         };
         match edit::apply(path, changes) {
             Ok(()) => self.reload_config(),
-            Err(e) => self.status = Some(format!("Couldn't save the setting: {e}")),
+            Err(e) => self.say(format!("Couldn't save the setting: {e}")),
         }
     }
 
@@ -629,7 +679,7 @@ impl App {
         if let Some(path) = &self.config_path
             && let Err(e) = edit::apply(path, &changes)
         {
-            self.status = Some(format!("Couldn't save the appearance settings: {e}"));
+            self.say(format!("Couldn't save the appearance settings: {e}"));
         }
     }
 
@@ -647,7 +697,7 @@ impl App {
             return Task::none();
         }
         #[allow(clippy::cast_precision_loss)]
-        let y = self.settings.agenda.work.0 as f32 * agenda::week::HOUR;
+        let y = self.settings.agenda.work.0 as f32 * agenda::week::MIN_HOUR;
         iced::widget::operation::scroll_to(
             agenda::week::grid_id(),
             iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
@@ -688,7 +738,7 @@ impl App {
             if let Some(path) = &self.state_path
                 && let Err(e) = self.state.save(path)
             {
-                self.status = Some(format!("Couldn't remember the agenda's layout: {e}"));
+                self.say(format!("Couldn't remember the agenda's layout: {e}"));
             }
         }
         if p.scope != before.scope {
@@ -747,6 +797,19 @@ impl App {
     }
 
     /// Shows only `files` in the agenda (`None`: all), and remembers it.
+    /// Orders the sidebar and remembers it for this folder (S18 R1).
+    fn sort_files(&mut self, sort: tree::Sort) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.state.set_file_sort(&root, sort);
+        if let Some(path) = &self.state_path
+            && let Err(e) = self.state.save(path)
+        {
+            self.say(format!("Couldn't remember the file order: {e}"));
+        }
+    }
+
     fn choose_agenda_files(&mut self, files: Option<Vec<String>>) {
         let Some(root) = self.root.clone() else {
             return;
@@ -755,7 +818,7 @@ impl App {
         if let Some(path) = &self.state_path
             && let Err(e) = self.state.save(path)
         {
-            self.status = Some(format!("Couldn't remember the agenda's files: {e}"));
+            self.say(format!("Couldn't remember the agenda's files: {e}"));
         }
         self.filter_agenda();
     }
@@ -796,7 +859,7 @@ impl App {
                         self.awaiting = Awaiting::NewFile;
                         self.run(Op::CreateFile { file, text });
                     }
-                    Err(why) => self.status = Some(why),
+                    Err(why) => self.say(why),
                 }
             }
             NewFileMsg::Cancel => self.new_file = None,
@@ -830,7 +893,7 @@ impl App {
         match edit::apply(path, &[edit::Change::set(None, "vault", value.as_str())]) {
             // Known now, so the watcher's reload doesn't open it a second time.
             Ok(()) => self.config.vault = Some(value),
-            Err(e) => self.status = Some(format!("Couldn't remember the folder: {e}")),
+            Err(e) => self.say(format!("Couldn't remember the folder: {e}")),
         }
     }
 
@@ -846,7 +909,7 @@ impl App {
         let config = match Config::load(path) {
             Ok(c) => c,
             Err(e) => {
-                self.status = Some(config_problem(&e));
+                self.say(config_problem(&e));
                 return;
             }
         };
@@ -858,7 +921,9 @@ impl App {
         if let Err(e) = config.templates() {
             problems.push(format!("{e}; using the built-in capture templates"));
         }
-        self.status = (!problems.is_empty()).then(|| config_problem(&problems.join("; ")));
+        if !problems.is_empty() {
+            self.say(config_problem(&problems.join("; ")));
+        }
         let template = OpenVault {
             index_dir: self.template.index_dir.clone(),
             data_dir: self.template.data_dir.clone(),
@@ -876,10 +941,10 @@ impl App {
         if let Some(root) = root {
             if self.root.as_ref() == Some(&root) {
                 let file = self.file.as_ref().map(|f| (f.path.clone(), f.selected));
-                let message = self
-                    .status
-                    .clone()
-                    .unwrap_or_else(|| "Applied the changes to config.toml.".to_string());
+                let message = self.log.last_text().map_or_else(
+                    || "Applied the changes to config.toml.".to_string(),
+                    String::from,
+                );
                 self.restarted = Some((file, message));
             }
             self.open_folder(root);
@@ -901,8 +966,29 @@ impl App {
                 iced::Event::Window(window::Event::FileDropped(path)) => {
                     Some(Message::Dropped(path))
                 }
+                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                    Some(Message::Pointer(Pointer::Pressed))
+                }
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    Some(Message::Pointer(Pointer::Released))
+                }
                 _ => None,
             }),
+            if app.log.fading(Instant::now()) {
+                log::ticker().map(|()| Message::Tick)
+            } else {
+                Subscription::none()
+            },
+            if app.drag.is_some() || app.log_resize.is_some() {
+                iced::event::listen_with(|event, _status, _window| match event {
+                    iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                        Some(Message::Pointer(Pointer::Moved(position)))
+                    }
+                    _ => None,
+                })
+            } else {
+                Subscription::none()
+            },
         ])
     }
 
@@ -952,22 +1038,13 @@ impl App {
             Message::OpenTyped => match create_folder(&self.vault_input) {
                 Ok(Some(root)) => self.open_chosen(root),
                 Ok(None) => {}
-                Err(e) => self.status = Some(e),
+                Err(e) => self.say(e),
             },
-            Message::PickFolder => {
-                return Task::perform(
-                    async {
-                        rfd::AsyncFileDialog::new()
-                            .set_title("Open a folder of .org files")
-                            .pick_folder()
-                            .await
-                            .map(|h| h.path().to_path_buf())
-                    },
-                    Message::Picked,
-                );
-            }
+            Message::PickFolder => return pick_folder(),
             Message::Picked(Some(root)) => self.open_chosen(root),
-            Message::Picked(None) => {}
+            Message::Picked(None) | Message::Tick => {}
+            Message::SortFiles(sort) => self.sort_files(sort),
+            Message::ExpandFiles(on) => self.files_expanded = on,
             Message::ToggleFolder(path) => {
                 if !self.collapsed_folders.remove(&path) {
                     self.collapsed_folders.insert(path);
@@ -1034,7 +1111,14 @@ impl App {
             Message::UseDisk => self.use_disk(),
             Message::Key(event) => return self.on_key(&event),
             Message::CloseRequested => return self.close(),
-            Message::DismissStatus => self.status = None,
+            m @ (Message::ToggleLog
+            | Message::LogAction(_)
+            | Message::CopyLog
+            | Message::ClearLog
+            | Message::SaveLog
+            | Message::LogFilter(_)
+            | Message::LogResize
+            | Message::LogSaved(_)) => return self.on_log(m),
             other => return self.update_ops(other),
         }
         Task::none()
@@ -1070,13 +1154,12 @@ impl App {
             Message::OpenIntro(path) => self.open_at(path, Selected::Intro),
             Message::Run(op) => self.run(op),
             Message::UndoOp => {
-                if let Some((_, Some(changes))) = self.notice.take()
+                if let Some(changes) = self.log.take_undo()
                     && let Some(w) = &self.worker
                 {
                     w.send(Request::Restore(changes));
                 }
             }
-            Message::DismissNotice => self.notice = None,
             Message::OpenCapture => return self.open_capture(),
             Message::CaptureTemplate(label) => {
                 let templates = &self.template.templates;
@@ -1086,6 +1169,11 @@ impl App {
                         .position(|t| format!("{} — {}", t.key, t.name) == label)
                 {
                     p.choose(templates, i);
+                }
+            }
+            Message::CaptureFile(file) => {
+                if let Some(p) = &mut self.capture {
+                    p.file = file;
                 }
             }
             Message::CaptureAnswer(i, v) => {
@@ -1116,6 +1204,9 @@ impl App {
                 }
             }
             Message::RefileCancel => self.refile = None,
+            Message::HoverHeading(i, inside) => drag::hover(&mut self.hover_heading, i, inside),
+            Message::HoverFile(path, inside) => drag::hover(&mut self.hover_file, path, inside),
+            Message::Pointer(p) => self.on_pointer(p),
             Message::Archive => {
                 if let Some(h) = self.selected_ref() {
                     self.run(Op::Archive(h));
@@ -1173,7 +1264,7 @@ impl App {
                             });
                         }
                     }
-                    None => self.status = Some("Open a file to attach to first".into()),
+                    None => self.say("Open a file to attach to first"),
                 }
             }
             Message::NewDiagram => {
@@ -1212,9 +1303,7 @@ impl App {
                     && !d.discard_warned
                 {
                     d.discard_warned = true;
-                    self.status = Some(
-                        "The diagram has unsaved changes: Cancel again to discard them".into(),
-                    );
+                    self.say("The diagram has unsaved changes: Cancel again to discard them");
                 } else {
                     self.diagram = None;
                     self.awaiting = Awaiting::Nothing;
@@ -1258,7 +1347,7 @@ impl App {
             if let Request::Save { path, .. } = &request
                 && let Some(problem) = self.write_direct(path)
             {
-                self.status = Some(problem);
+                self.say(problem);
             }
             return;
         }
@@ -1331,12 +1420,12 @@ impl App {
             let file = self.file.as_ref().map(|f| (f.path.clone(), f.selected));
             let message =
                 format!("Blossom's background worker stopped ({why}) and was restarted; {saved}");
-            self.status = Some(message.clone());
+            self.say(message.clone());
             self.restarted = Some((file, message));
         } else {
             self.worker_failed = true;
             self.opening = None;
-            self.status = Some(format!(
+            self.say(format!(
                 "Blossom's background worker keeps stopping ({why}); {saved}. Edits are now saved directly; please restart Blossom"
             ));
         }
@@ -1374,15 +1463,14 @@ impl App {
         if self.view == View::Search {
             self.send_search();
         }
-        self.notice = None;
         self.vault_input = root.display().to_string();
         self.root = Some(root);
         self.file = None;
         self.disk.clear();
         self.collapsed_folders.clear();
-        self.status = None;
+        self.log.clear_line();
         if let Some((file, message)) = self.restarted.take() {
-            self.status = Some(message);
+            self.say(message);
             if let Some((path, sel)) = file {
                 self.pending_heading = Some((path.clone(), sel));
                 self.select_file(path);
@@ -1469,6 +1557,7 @@ impl App {
             Event::Agenda(_)
             | Event::Search(_)
             | Event::Meaning(_)
+            | Event::Log(..)
             | Event::Targets(_)
             | Event::Done(_)
             | Event::Restored(_) => {
@@ -1480,7 +1569,7 @@ impl App {
             | Event::DiagramSaved { .. } => return self.on_file_event(event),
             Event::Error(e) => {
                 self.awaiting = Awaiting::Nothing;
-                self.status = Some(e);
+                self.say(e);
             }
             Event::Stopped(why) => return self.on_worker_stopped(&why),
         }
@@ -1504,7 +1593,12 @@ impl App {
                     return scroll;
                 }
             }
+            Event::Log(kind, text) => {
+                self.log.push(kind, text, Instant::now());
+                self.refresh_log();
+            }
             Event::Meaning(status) => {
+                self.log_meaning(&status);
                 let first = self.meaning.is_none();
                 let waiting = matches!(
                     status,
@@ -1551,9 +1645,11 @@ impl App {
                     self.view = View::Files;
                     self.select_file(out.path.clone());
                 }
-                self.notice = Some((out.message.clone(), Some(out.changes.clone())));
+                self.log
+                    .say_undo(out.message.clone(), out.changes.clone(), Instant::now());
+                self.refresh_log();
             }
-            Event::Restored(msg) => self.notice = Some((msg, None)),
+            Event::Restored(msg) => self.done(msg),
             _ => {}
         }
         Task::none()
@@ -1602,7 +1698,7 @@ impl App {
                 if let Some(f) = self.file.as_mut().filter(|f| f.path == file) {
                     f.pictures.remove(&path);
                 }
-                self.notice = Some((format!("Saved {path}"), None));
+                self.done(format!("Saved {path}"));
             }
             _ => {}
         }
@@ -1614,7 +1710,7 @@ impl App {
     fn insert_link(&mut self, file: &str, link: &str) {
         let text = format!("[[file:{link}]]");
         let Some(f) = self.file.as_ref().filter(|f| f.path == file) else {
-            self.status = Some(format!("Attached {link} to {file}; it isn't linked yet"));
+            self.say(format!("Attached {link} to {file}; it isn't linked yet"));
             return;
         };
         if f.editor.is_some() {
@@ -1626,7 +1722,7 @@ impl App {
             _ => None,
         };
         self.edit_doc(|d| d.append_line(at, &text).map(drop));
-        self.notice = Some((format!("Attached {link}"), None));
+        self.done(format!("Attached {link}"));
     }
 
     /// An image's button: edit a diagram, open anything else.
@@ -1644,7 +1740,7 @@ impl App {
         let Some(root) = &self.root else { return };
         let full = blossom_vault::attach::resolve(root, &f.path, &path);
         if let Err(e) = open_externally(&full.to_string_lossy()) {
-            self.status = Some(format!("Couldn't open {path}: {e}"));
+            self.say(format!("Couldn't open {path}: {e}"));
         }
     }
 
@@ -1721,7 +1817,7 @@ impl App {
             .iter()
             .find(|p| self.disk.get(**p).is_some_and(|d| d.conflict.is_some()))
         {
-            self.status = Some(format!(
+            self.say(format!(
                 "{p} has edits that conflict with the disk version; choose a version first"
             ));
             return;
@@ -1733,10 +1829,15 @@ impl App {
 
     /// The selected heading of the open file, for refile and archive.
     fn selected_ref(&self) -> Option<HeadingRef> {
-        let f = self.file.as_ref()?;
-        let Selected::Heading(i) = f.selected else {
+        let Selected::Heading(i) = self.file.as_ref()?.selected else {
             return None;
         };
+        self.heading_ref(i)
+    }
+
+    /// Heading `i` of the open file.
+    fn heading_ref(&self, i: usize) -> Option<HeadingRef> {
+        let f = self.file.as_ref()?;
         let h = f.doc.as_ref()?.heading(i)?;
         Some(HeadingRef {
             path: f.path.clone(),
@@ -1745,17 +1846,162 @@ impl App {
         })
     }
 
+    /// Puts `text` on the message line and in the log (S12); its kind is
+    /// read from the text.
+    fn say(&mut self, text: impl Into<String>) {
+        self.log.say(text, Instant::now());
+        self.refresh_log();
+    }
+
+    /// Logs the turns of search by meaning: a failure, the start and end
+    /// of reading headings (S12 R7, R9).
+    fn log_meaning(&mut self, status: &meaning::Status) {
+        use meaning::Status;
+        let before = self.meaning.as_ref();
+        match status {
+            Status::Failed(why) if before != Some(status) => self.say(why.clone()),
+            Status::Embedding { total, .. }
+                if !matches!(before, Some(Status::Embedding { .. })) =>
+            {
+                self.log.push(
+                    log::Kind::Info,
+                    format!("Reading {total} headings for search by meaning…"),
+                    Instant::now(),
+                );
+                self.refresh_log();
+            }
+            Status::Ready if matches!(before, Some(Status::Embedding { .. })) => {
+                self.done("Search by meaning has read every heading");
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts a finished action on the line and in the log.
+    fn done(&mut self, text: impl Into<String>) {
+        self.log.push(log::Kind::Done, text, Instant::now());
+        self.refresh_log();
+    }
+
+    /// Rebuilds the log panel's text while it is open, keeping the reader
+    /// at the end.
+    fn refresh_log(&mut self) {
+        if self.log.open {
+            self.log_content = text_editor::Content::with_text(&self.log.shown());
+            self.log_content
+                .perform(Action::Move(text_editor::Motion::DocumentEnd));
+        }
+    }
+
+    /// The log panel's messages.
+    fn on_log(&mut self, m: Message) -> Task<Message> {
+        match m {
+            Message::ToggleLog => self.toggle_log(),
+            Message::LogAction(a) => {
+                if !a.is_edit() {
+                    self.log_content.perform(a);
+                }
+            }
+            Message::CopyLog => return iced::clipboard::write(self.log.text()),
+            Message::ClearLog => {
+                self.log.clear();
+                self.refresh_log();
+            }
+            Message::SaveLog => return self.save_log(),
+            Message::LogFilter(f) => {
+                self.log.filter = f;
+                self.refresh_log();
+            }
+            Message::LogResize => self.log_resize = Some((None, self.log.height)),
+            Message::LogSaved(r) => match r {
+                Ok(Some(path)) => self.say(format!("Saved the log to {}", path.display())),
+                Ok(None) => {}
+                Err(e) => self.say(format!("Couldn't save the log: {e}")),
+            },
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn toggle_log(&mut self) {
+        self.log.open = !self.log.open;
+        self.refresh_log();
+    }
+
+    /// Asks where to save the log, then writes it there (S12 R6).
+    fn save_log(&self) -> Task<Message> {
+        let text = self.log.text();
+        let name = log::file_name(chrono::Local::now().naive_local());
+        Task::perform(
+            async move {
+                let Some(handle) = rfd::AsyncFileDialog::new()
+                    .set_file_name(name)
+                    .save_file()
+                    .await
+                else {
+                    return Ok(None);
+                };
+                let path = handle.path().to_path_buf();
+                std::fs::write(&path, text)
+                    .map(|()| Some(path))
+                    .map_err(|e| e.to_string())
+            },
+            Message::LogSaved,
+        )
+    }
+
+    /// Dragging a heading onto a sidebar file (S13 R6–R9).
+    fn on_pointer(&mut self, p: Pointer) {
+        match p {
+            Pointer::Pressed => {
+                let busy = self.capture.is_some()
+                    || self.diagram.is_some()
+                    || self.file.as_ref().is_none_or(|f| f.editor.is_some());
+                self.drag = None;
+                if self.log_resize.is_some() {
+                    return;
+                }
+                if !busy && let Some(i) = self.hover_heading {
+                    self.drag = self.heading_ref(i).map(Drag::armed);
+                }
+            }
+            Pointer::Moved(at) => {
+                if let Some(d) = &mut self.drag {
+                    d.moved(at);
+                }
+                if let Some((start, height)) = &mut self.log_resize {
+                    let from = *start.get_or_insert(at.y);
+                    self.log.height =
+                        (*height + from - at.y).clamp(log::MIN_HEIGHT, log::MAX_HEIGHT);
+                }
+            }
+            Pointer::Released if self.log_resize.take().is_some() => {}
+            Pointer::Released => {
+                let Some(d) = self.drag.take() else { return };
+                if let Some(file) = d.target(self.hover_file.as_deref()) {
+                    let file = file.to_string();
+                    self.run(Op::Refile {
+                        heading: d.heading,
+                        file,
+                        under: None,
+                    });
+                }
+            }
+        }
+    }
+
     fn open_capture(&mut self) -> Task<Message> {
         // Already open: keep what's typed.
         if self.capture.is_some() {
             return iced::widget::operation::focus(capture_editor::EDITOR);
         }
         if self.template.templates.is_empty() {
-            self.status = Some("No capture templates are configured".into());
+            self.say("No capture templates are configured");
             return Task::none();
         }
         let now = chrono::Local::now().naive_local();
-        self.capture = Some(CaptureEditor::new(&self.template.templates, 0, now));
+        let open = self.file.as_ref().map(|f| f.path.as_str());
+        self.capture = Some(CaptureEditor::new(&self.template.templates, 0, now, open));
         self.awaiting = Awaiting::Nothing;
         iced::widget::operation::focus(capture_editor::EDITOR)
     }
@@ -1801,11 +2047,11 @@ impl App {
         };
         let entry = p.entry();
         if entry.trim().is_empty() {
-            self.status = Some("Nothing to capture".into());
+            self.say("Nothing to capture");
             return;
         }
         let op = Op::Capture {
-            file: t.file.clone(),
+            file: p.file.clone(),
             target: t.target.clone(),
             entry,
         };
@@ -1839,7 +2085,7 @@ impl App {
                 ds.conflict = Some(DiskCopy::Deleted);
                 self.disk.insert(path.clone(), ds);
                 if open.is_none() {
-                    self.status = Some(format!(
+                    self.say(format!(
                         "{path} was deleted while it had unsaved edits; open it to choose"
                     ));
                 }
@@ -1899,7 +2145,7 @@ impl App {
                     doc.keywords().clone(),
                 )));
             } else if self.file.as_ref().is_none_or(|f| f.path != path) {
-                self.status = Some(format!(
+                self.say(format!(
                     "{path} changed on disk and conflicts with unsaved edits; open it to choose"
                 ));
             }
@@ -1908,7 +2154,7 @@ impl App {
             // user must choose first.
             self.closing = false;
             if self.opening.take().is_some() {
-                self.status = Some(format!(
+                self.say(format!(
                     "{path} changed on disk and conflicts with unsaved edits; choose a version, then open the folder again"
                 ));
             }
@@ -1944,7 +2190,7 @@ impl App {
         let Some(doc) = &f.doc else { return };
         let mut d = (**doc).clone();
         if let Err(e) = edit(&mut d) {
-            self.status = Some(e.to_string());
+            self.say(e.to_string());
             return;
         }
         if d.text() == doc.text() {
@@ -1963,7 +2209,7 @@ impl App {
         };
         let mut d = (**doc).clone();
         if let Err(e) = edit(&mut d, i) {
-            self.status = Some(e.to_string());
+            self.say(e.to_string());
             return;
         }
         if d.text() == doc.text() {
@@ -2002,7 +2248,7 @@ impl App {
                 match parse_when(input, self.today) {
                     Ok(ts) => self.set_date(kind, ts.as_ref()),
                     Err(()) => {
-                        self.status = Some(format!(
+                        self.say(format!(
                             "Couldn't read “{}” as a date: try 2026-11-24, 2026-11-24 09:30, today, tomorrow or +3d",
                             input.trim()
                         ));
@@ -2184,7 +2430,7 @@ impl App {
                 let disk_text = Document::parse(doc.text(), doc.keywords().clone());
                 // Put the dropped text on the undo stack.
                 f.change(mine, disk_text, Group::Single);
-                self.status = Some("Kept the disk version; Undo brings your edits back".into());
+                self.say("Kept the disk version; Undo brings your edits back");
             }
             Some(DiskCopy::Deleted) => {
                 self.disk.remove(&f.path);
@@ -2205,6 +2451,23 @@ impl App {
         else {
             return Task::none();
         };
+        if matches!(key, Key::Named(keyboard::key::Named::Escape))
+            && self.drag.take().is_some_and(|d| d.active)
+        {
+            return Task::none();
+        }
+        // `~` opens the log; a text field or the editor takes the key
+        // first, so typing `~` there still types it (S12 R5).
+        if let Key::Character(c) = key
+            && c.as_str() == "~"
+            && !modifiers.control()
+            && !modifiers.alt()
+            && !modifiers.logo()
+            && self.diagram.is_none()
+        {
+            self.toggle_log();
+            return Task::none();
+        }
         if self.diagram.is_some() {
             let edit = match key.as_ref() {
                 Key::Named(keyboard::key::Named::Delete | keyboard::key::Named::Backspace) => {
@@ -2273,6 +2536,7 @@ impl App {
             AppKey::Settings => return self.on_setting(Setting::Open),
             AppKey::Sidebar => self.sidebar = !self.sidebar,
             AppKey::Quit => return self.close(),
+            AppKey::Log => self.toggle_log(),
             AppKey::PasteImage => return paste(),
             AppKey::Agenda => return self.update(Message::ShowAgenda),
             AppKey::Search => return self.update(Message::ShowSearch),
@@ -2285,9 +2549,8 @@ impl App {
         let conflicts = self.disk.values().any(|d| d.conflict.is_some());
         if conflicts && !self.close_warned {
             self.close_warned = true;
-            self.status = Some(
-                "Some edits conflict with changes on disk and aren't saved. Choose a version, or close again to discard them."
-                    .into(),
+            self.say(
+                "Some edits conflict with changes on disk and aren't saved. Choose a version, or close again to discard them.",
             );
             return Task::none();
         }
@@ -2323,6 +2586,21 @@ impl App {
         if plan.agenda_menu {
             self.agenda_place.menu = true;
         }
+        if plan.log {
+            self.say("Opened the notes folder");
+            self.say("Couldn't download the model: huggingface.co didn't answer. Check your internet connection, then press Try again.");
+            self.say("Saved work.org");
+            self.log.say_undo(
+                "Moved to work.org",
+                vec![blossom_vault::ops::Change {
+                    path: "work.org".into(),
+                    before: None,
+                    after: String::new(),
+                }],
+                Instant::now(),
+            );
+            self.toggle_log();
+        }
         if let (Some(n), Some(cal)) = (plan.agenda_card, self.agenda_shown.clone()) {
             let targets =
                 agenda::targets(&cal, self.agenda_place, &self.settings.agenda, self.today);
@@ -2352,7 +2630,7 @@ impl App {
             || lower.starts_with("mailto:")
         {
             if let Err(e) = open_externally(target) {
-                self.status = Some(format!("Couldn't open {target}: {e}"));
+                self.say(format!("Couldn't open {target}: {e}"));
             }
             return;
         }
@@ -2371,7 +2649,7 @@ impl App {
                 return;
             }
         }
-        self.status = Some(format!("Opening links like {target} is not supported yet"));
+        self.say(format!("Opening links like {target} is not supported yet"));
     }
 
     /// The whole window.
@@ -2409,9 +2687,15 @@ impl App {
                 .as_ref()
                 .and_then(|f| f.doc.as_ref())
                 .map_or_else(|| self.template.keywords.clone(), |d| d.keywords().clone());
+            let mut files: Vec<String> = self.files.iter().map(|f| f.path.clone()).collect();
+            let inbox = self.config.inbox();
+            if !files.contains(&inbox) {
+                files.insert(0, inbox);
+            }
             self.beside_sidebar(capture_editor::view(
                 c,
                 &self.template.templates,
+                &files,
                 &keywords,
                 &self.settings,
             ))
@@ -2457,8 +2741,8 @@ impl App {
         self.framed(main)
     }
 
-    /// `main` under the top bar (once a folder is open), with the notice
-    /// and status lines below.
+    /// `main` under the top bar (once a folder is open), with the log
+    /// panel (when open) and the message line below.
     fn framed<'a>(&'a self, main: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
         let main = main.into();
         let main: Element<'_, Message> = if self.root.is_some() {
@@ -2484,42 +2768,163 @@ impl App {
             main
         };
         let mut body = column![main];
-        if let Some((msg, undo)) = &self.notice {
-            let mut bar = row![text(msg.as_str()).size(13).width(Fill)]
-                .spacing(8)
-                .align_y(iced::Center);
-            if undo.as_ref().is_some_and(|c| !c.is_empty()) {
-                bar = bar.push(
-                    button(text("Undo").size(13))
-                        .on_press(Message::UndoOp)
-                        .padding([2, 10]),
-                );
-            }
-            bar = bar.push(
-                button(text("Dismiss").size(13))
-                    .on_press(Message::DismissNotice)
-                    .style(button::text),
-            );
-            body = body.push(container(bar).padding([4, 10]).style(style::notice));
+        if self.log.open {
+            body = body.push(self.log_panel());
         }
-        match &self.status {
-            Some(msg) => column![
-                body,
-                container(
-                    row![
-                        text(msg.as_str()).size(13).width(Fill),
-                        button(text("Dismiss").size(13))
-                            .on_press(Message::DismissStatus)
-                            .style(button::text),
-                    ]
-                    .spacing(8)
-                )
-                .padding([4, 10])
-                .style(style::pane),
-            ]
+        let out: Element<'_, Message> = body
+            .push(rule::horizontal(1))
+            .push(self.message_line())
+            .into();
+        // The dragged heading's title follows the pointer (S13 R6). The
+        // layer is always there, so starting a drag doesn't change the
+        // widget tree (which would reset scroll positions and focus).
+        let label: Element<'_, Message> = match self
+            .drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|d| Some((d, d.at?)))
+        {
+            Some((d, at)) => container(
+                container(text(d.heading.title.as_str()).size(13))
+                    .padding([3, 8])
+                    .style(style::modal),
+            )
+            .padding(iced::Padding {
+                top: at.y + 10.0,
+                left: at.x + 14.0,
+                ..iced::Padding::ZERO
+            })
             .into(),
-            None => body.into(),
+            None => space::horizontal().width(0).into(),
+        };
+        stack![out, label].into()
+    }
+
+    /// The message line: the newest message until it fades, Undo when it
+    /// can be undone, progress of long work, and the button that opens the
+    /// log (S12 R1–R3, R5, R7).
+    #[allow(clippy::cast_precision_loss)] // MB and heading counts
+    fn message_line(&self) -> Element<'_, Message> {
+        let mut line = row![].spacing(8).align_y(iced::Center);
+        if let Some(e) = self.log.line(Instant::now()) {
+            let kind = e.kind;
+            let ink = move |theme: &Theme| text::Style {
+                color: Some(log_colour(theme, kind)),
+            };
+            let words = if e.count > 1 {
+                format!("{} (×{})", e.text, e.count)
+            } else {
+                e.text.clone()
+            };
+            line = line
+                .push(text(kind.mark()).size(13).style(ink).width(12))
+                .push(
+                    container(with_hint(
+                        text(words.clone()).size(13).wrapping(text::Wrapping::None),
+                        words,
+                    ))
+                    .width(Fill)
+                    .clip(true),
+                );
+            if self.log.can_undo() {
+                line = line.push(with_hint(
+                    button(text("Undo").size(12))
+                        .on_press(Message::UndoOp)
+                        .padding([1, 10]),
+                    "Undo this action",
+                ));
+            }
+        } else {
+            line = line.push(space::horizontal().width(Fill));
         }
+        // Long work shows its progress on the line (S12 R7).
+        let work = match &self.meaning {
+            Some(meaning::Status::Downloading { done, total }) => Some((
+                *done as f32,
+                *total as f32,
+                format!("Downloading the model: {done} of {total} MB"),
+            )),
+            Some(meaning::Status::Embedding { done, total }) => Some((
+                *done as f32,
+                *total as f32,
+                format!("Reading headings for search by meaning: {done} of {total}"),
+            )),
+            _ => None,
+        };
+        if let Some((done, total, what)) = work {
+            line = line.push(with_hint(
+                iced::widget::progress_bar(0.0..=total.max(1.0), done)
+                    .length(140)
+                    .girth(6),
+                what,
+            ));
+        }
+        let key = keys::AppKey::Log.hint();
+        line = line.push(with_hint(
+            button(text(if self.log.open { "Hide log" } else { "Log" }).size(12))
+                .on_press(Message::ToggleLog)
+                .padding([1, 8])
+                .style(button::text),
+            format!("Every message since Blossom started (~ or {key})"),
+        ));
+        container(line)
+            .padding([2, 10])
+            .height(26)
+            .width(Fill)
+            .style(style::pane)
+            .into()
+    }
+
+    /// The log panel: every message, selectable, with Copy all, Save… and
+    /// Clear (S12 R5, R6).
+    fn log_panel(&self) -> Element<'_, Message> {
+        let small = |label: &'static str, hint: &'static str, msg: Message| {
+            with_hint(
+                button(text(label).size(12))
+                    .on_press(msg)
+                    .padding([1, 8])
+                    .style(button::text),
+                hint,
+            )
+        };
+        let edge = mouse_area(
+            container(rule::horizontal(1))
+                .height(6)
+                .width(Fill)
+                .center_y(6),
+        )
+        .on_press(Message::LogResize)
+        .interaction(mouse::Interaction::ResizingVertically);
+        column![
+            edge,
+            row![
+                text("Messages").size(13).font(bold()),
+                text_input(
+                    "Filter: words or a kind (error, warning…)",
+                    &self.log.filter
+                )
+                .on_input(Message::LogFilter)
+                .size(12)
+                .padding([2, 6])
+                .width(280),
+                space::horizontal().width(Fill),
+                small("Copy all", "Copy the whole log", Message::CopyLog),
+                small("Save…", "Save the log to a text file", Message::SaveLog),
+                small("Clear", "Empty the log", Message::ClearLog),
+                small("Close", "Hide the log (~)", Message::ToggleLog),
+            ]
+            .spacing(4)
+            .align_y(iced::Center)
+            .padding([2, 10]),
+            text_editor(&self.log_content)
+                .on_action(Message::LogAction)
+                .font(Font::MONOSPACE)
+                .size(12)
+                .height(Fill)
+                .padding([4, 10]),
+        ]
+        .height(self.log.height)
+        .into()
     }
 
     fn welcome(&self) -> Element<'_, Message> {
@@ -2582,58 +2987,12 @@ impl App {
     }
 
     fn sidebar(&self) -> Element<'_, Message> {
-        let selected = self.file.as_ref().map(|f| f.path.as_str());
-        let rows = tree::rows(&self.files, &self.collapsed_folders)
-            .into_iter()
-            .map(|r| -> Element<'_, Message> {
-                match r {
-                    tree::Row::Folder {
-                        path,
-                        name,
-                        depth,
-                        expanded,
-                    } => button(
-                        row![
-                            text(if expanded { "▾" } else { "▸" }).size(13).width(14),
-                            text(name).size(14)
-                        ]
-                        .spacing(4),
-                    )
-                    .on_press(Message::ToggleFolder(path))
-                    .padding(indent(depth, 14.0))
-                    .width(Fill)
-                    .style(style::row(false))
-                    .into(),
-                    tree::Row::File { info, name, depth } => {
-                        let count = if info.open_tasks > 0 {
-                            info.open_tasks.to_string()
-                        } else {
-                            String::new()
-                        };
-                        let mut line = row![text(name).size(14).width(Fill)].spacing(4);
-                        if info.conflict {
-                            line = line.push(
-                                container(text("conflict").size(11))
-                                    .padding([0, 4])
-                                    .style(|t| style::chip(t, Chip::Overdue)),
-                            );
-                        }
-                        line = line.push(text(count).size(12).style(dim));
-                        let is_selected = selected == Some(info.path.as_str());
-                        button(line)
-                            .on_press(Message::SelectFile(info.path))
-                            .padding(indent(depth, 14.0))
-                            .width(Fill)
-                            .style(style::row(is_selected))
-                            .into()
-                    }
-                }
-            });
         let name = self
             .root
             .as_ref()
             .and_then(|r| r.file_name())
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let sort = self.file_sort();
         column![
             row![
                 text(name).size(13).font(bold()).style(dim).width(Fill),
@@ -2646,15 +3005,149 @@ impl App {
             .padding(iced::Padding {
                 top: 8.0,
                 right: 6.0,
-                bottom: 8.0,
+                bottom: 4.0,
                 left: 12.0
             }),
+            row![with_hint(
+                pick_list(tree::Sort::ALL, Some(sort), Message::SortFiles)
+                    .text_size(12)
+                    .padding([1, 6]),
+                "The order of the files: by name, or the most recently changed first",
+            )]
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 6.0,
+                bottom: 6.0,
+                left: 8.0
+            }),
             rule::horizontal(1),
-            scrollable(Column::with_children(rows).spacing(1).padding([6, 6])).height(Fill),
+            iced::widget::responsive(move |size| self.file_list(size.height)),
             rule::horizontal(1),
             newfile::view(self.new_file.as_ref(), &self.files),
         ]
         .into()
+    }
+
+    /// The sidebar's order for the open folder.
+    fn file_sort(&self) -> tree::Sort {
+        self.root
+            .as_ref()
+            .map_or_else(tree::Sort::default, |r| self.state.file_sort(r))
+    }
+
+    /// The files, cut to what fits `height` with a "Show more" row, or all
+    /// of them in a scroll box once expanded (S18 R3).
+    fn file_list(&self, height: f32) -> Element<'_, Message> {
+        let rows = tree::rows(&self.files, &self.collapsed_folders, self.file_sort());
+        let selected = self.file.as_ref().map(|f| f.path.as_str());
+        let open = rows.iter().position(
+            |r| matches!(r, tree::Row::File { info, .. } if Some(info.path.as_str()) == selected),
+        );
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let fit = ((height - 12.0 + 1.0) / (SIDEBAR_ROW + 1.0)).max(1.0) as usize;
+        let more = |label: String, expand: bool| -> Element<'_, Message> {
+            button(text(label).size(13).style(dim))
+                .on_press(Message::ExpandFiles(expand))
+                .padding(indent(0, 0.0))
+                .height(SIDEBAR_ROW)
+                .width(Fill)
+                .style(style::row(false))
+                .into()
+        };
+        let count = rows.len();
+        let mut items: Vec<Element<'_, Message>> = Vec::new();
+        if let Some(keep) = tree::cut(count, fit, open).filter(|_| !self.files_expanded) {
+            let hidden = count - keep.len();
+            let mut rows: Vec<Option<tree::Row>> = rows.into_iter().map(Some).collect();
+            for i in keep {
+                if let Some(r) = rows.get_mut(i).and_then(Option::take) {
+                    items.push(self.file_row(r));
+                }
+            }
+            items.push(more(format!("Show more ({hidden})"), true));
+        } else {
+            items.extend(rows.into_iter().map(|r| self.file_row(r)));
+            if self.files_expanded && count > fit {
+                items.push(more("Show less".into(), false));
+            }
+        }
+        scrollable(Column::with_children(items).spacing(1).padding([6, 6]))
+            .height(Fill)
+            .into()
+    }
+
+    /// One row of the file list: a folder, or a file (a drop target while
+    /// a heading is dragged, S13).
+    fn file_row(&self, r: tree::Row) -> Element<'_, Message> {
+        let selected = self.file.as_ref().map(|f| f.path.as_str());
+        let dragging = self.drag.as_ref().filter(|d| d.active);
+        match r {
+            tree::Row::Folder {
+                path,
+                name,
+                depth,
+                expanded,
+            } => button(
+                row![
+                    text(if expanded { "▾" } else { "▸" }).size(13).width(14),
+                    text(name).size(14)
+                ]
+                .spacing(4),
+            )
+            .on_press(Message::ToggleFolder(path))
+            .padding(indent(depth, 14.0))
+            .height(SIDEBAR_ROW)
+            .width(Fill)
+            .style(style::row(false))
+            .into(),
+            tree::Row::File {
+                info,
+                name,
+                folder,
+                depth,
+            } => {
+                let count = if info.open_tasks > 0 {
+                    info.open_tasks.to_string()
+                } else {
+                    String::new()
+                };
+                let mut line = row![].spacing(4).align_y(iced::Center);
+                if !folder.is_empty() {
+                    line = line.push(text(folder).size(12).style(dim));
+                }
+                line = line.push(text(name).size(14).width(Fill));
+                if info.conflict {
+                    line = line.push(
+                        container(text("conflict").size(11))
+                            .padding([0, 4])
+                            .style(|t| style::chip(t, Chip::Overdue)),
+                    );
+                }
+                line = line.push(text(count).size(12).style(dim));
+                let is_selected = selected == Some(info.path.as_str());
+                let drop_here = dragging.is_some_and(|d| {
+                    d.target(self.hover_file.as_deref()) == Some(info.path.as_str())
+                });
+                let path = info.path.clone();
+                mouse_area(
+                    button(line)
+                        .on_press(Message::SelectFile(info.path))
+                        .padding(indent(depth, 14.0))
+                        .height(SIDEBAR_ROW)
+                        .width(Fill)
+                        .style(move |theme, status| {
+                            if drop_here {
+                                style::drop_target(theme, status)
+                            } else {
+                                style::row(is_selected)(theme, status)
+                            }
+                        }),
+                )
+                .on_enter(Message::HoverFile(path.clone(), true))
+                .on_exit(Message::HoverFile(path, false))
+                .into()
+            }
+        }
     }
 
     fn outline(&self) -> Element<'_, Message> {
@@ -2712,16 +3205,19 @@ impl App {
             let title_spans = f.titles.get(r.index).map_or(&[][..], Vec::as_slice);
             let line = heading_line(h, title_spans, doc, self.today, ink);
             let selected = f.selected == Selected::Heading(r.index);
+            let i = r.index;
             items.push(
-                row![
+                mouse_area(row![
                     space::horizontal().width(depth_width(r.depth)),
                     toggle,
                     button(line)
-                        .on_press(Message::Select(Selected::Heading(r.index)))
+                        .on_press(Message::Select(Selected::Heading(i)))
                         .width(Fill)
                         .padding([4, 6])
                         .style(style::row(selected)),
-                ]
+                ])
+                .on_enter(Message::HoverHeading(i, true))
+                .on_exit(Message::HoverHeading(i, false))
                 .into(),
             );
         }
@@ -2783,7 +3279,7 @@ impl App {
         let edit_button = button(text("Edit").size(13))
             .on_press(Message::StartEditing)
             .padding([3, 10])
-            .style(button::secondary);
+            .style(button::primary);
         match (f.selected, heading) {
             (Selected::Heading(i), Some(h)) => {
                 let title = f.titles.get(i).map_or(&[][..], Vec::as_slice);
@@ -2813,7 +3309,7 @@ impl App {
                     .font(bold())
                     .width(Fill),
                     history_buttons(f),
-                    edit_button
+                    edit_hint(edit_button)
                 ]
                 .spacing(6)
                 .into(),
@@ -3022,37 +3518,91 @@ fn heading_toolbar<'a>(
     f: &OpenFile,
     edit: iced::widget::Button<'a, Message>,
 ) -> Element<'a, Message> {
-    let small = |label: &'static str, msg: Message| {
-        button(text(label).size(13))
-            .on_press(msg)
-            .padding([3, 8])
-            .style(button::text)
+    let small = |label: &'static str, hint: &'static str, msg: Message| {
+        with_hint(
+            button(text(label).size(13))
+                .on_press(msg)
+                .padding([3, 8])
+                .style(button::text),
+            hint,
+        )
     };
     row![
         history_buttons(f),
         space::horizontal().width(Fill),
-        small("Diagram…", Message::NewDiagram),
-        small("Refile…", Message::StartRefile),
-        small("Archive", Message::Archive),
-        edit
+        small(
+            "Diagram…",
+            "Draw a diagram and link it under this heading",
+            Message::NewDiagram
+        ),
+        small(
+            "Move to…",
+            "Move this heading and everything under it to another file or under another heading",
+            Message::StartRefile
+        ),
+        small(
+            "Archive",
+            "Move this heading to the archive file (Undo brings it back)",
+            Message::Archive
+        ),
+        edit_hint(edit)
     ]
     .spacing(6)
     .align_y(iced::Center)
     .into()
 }
 
+/// `content` with `hint` shown on hover, in the shared hint style.
+pub fn with_hint<'a>(
+    content: impl Into<Element<'a, Message>>,
+    hint: impl Into<String>,
+) -> Element<'a, Message> {
+    iced::widget::tooltip(
+        content,
+        container(text(hint.into()).size(12))
+            .padding([3, 8])
+            .style(style::modal),
+        iced::widget::tooltip::Position::Bottom,
+    )
+    .delay(std::time::Duration::from_millis(500))
+    .into()
+}
+
+/// The Edit button with its hint.
+fn edit_hint(edit: iced::widget::Button<'_, Message>) -> Element<'_, Message> {
+    let key = crate::keys::AppKey::Edit.hint();
+    with_hint(edit, format!("Edit this heading's text ({key})"))
+}
+
 /// Undo and Redo, enabled when there is a step.
 fn history_buttons(f: &OpenFile) -> Element<'static, Message> {
     let (undo, redo) = f.history();
-    let b = |label: &'static str, on: bool, msg: Message| {
-        button(text(label).size(13))
-            .on_press_maybe(on.then_some(msg))
-            .padding([3, 8])
-            .style(button::text)
+    let (undo_key, redo_key) = (
+        crate::keys::AppKey::Undo.hint(),
+        crate::keys::AppKey::Redo.hint(),
+    );
+    let b = |label: &'static str, hint: String, on: bool, msg: Message| {
+        with_hint(
+            button(text(label).size(13))
+                .on_press_maybe(on.then_some(msg))
+                .padding([3, 8])
+                .style(button::text),
+            hint,
+        )
     };
     row![
-        b("Undo", undo, Message::Undo),
-        b("Redo", redo, Message::Redo)
+        b(
+            "Undo",
+            format!("Undo the last change to this file ({undo_key})"),
+            undo,
+            Message::Undo
+        ),
+        b(
+            "Redo",
+            format!("Redo the change you undid ({redo_key})"),
+            redo,
+            Message::Redo
+        )
     ]
     .spacing(2)
     .into()
@@ -3117,6 +3667,32 @@ fn parse_when(input: &str, today: NaiveDate) -> Result<Option<Timestamp>, ()> {
         return Err(());
     }
     Ok(Some(ts))
+}
+
+/// Asks for a folder of notes with the system's folder picker.
+fn pick_folder() -> Task<Message> {
+    Task::perform(
+        async {
+            rfd::AsyncFileDialog::new()
+                .set_title("Open a folder of .org files")
+                .pick_folder()
+                .await
+                .map(|h| h.path().to_path_buf())
+        },
+        Message::Picked,
+    )
+}
+
+/// The colour for messages of `kind` (with the mark, so colour is never
+/// the only sign).
+fn log_colour(theme: &Theme, kind: log::Kind) -> iced::Color {
+    let p = theme.palette();
+    match kind {
+        log::Kind::Info => p.text,
+        log::Kind::Done => p.success,
+        log::Kind::Warning => p.warning,
+        log::Kind::Error => p.danger,
+    }
 }
 
 /// A status line for a problem in `config.toml`.
@@ -3362,6 +3938,10 @@ fn depth_width(depth: usize) -> f32 {
     d * 16.0
 }
 
+/// The height of a row in the sidebar's file list: fixed, so the list
+/// knows how many fit (S18 R3).
+const SIDEBAR_ROW: f32 = 28.0;
+
 fn indent(depth: usize, step: f32) -> iced::Padding {
     #[allow(clippy::cast_precision_loss)]
     let d = depth as f32;
@@ -3412,6 +3992,7 @@ mod tests {
     use super::*;
     use blossom_core::Keywords;
     use blossom_core::render::Block;
+    use blossom_vault::ops::Change;
     use iced::widget::text_editor::Motion;
 
     fn app() -> App {
@@ -3444,7 +4025,7 @@ mod tests {
         // The app's own write changes nothing more when it's read back.
         let _ = a.update(Message::ConfigChanged);
         assert_eq!(a.settings.mode, ModeChoice::Dark);
-        assert!(a.pending.is_none() && a.status.is_none());
+        assert!(a.pending.is_none() && a.log.last_text().is_none());
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(
             &path,
@@ -3468,12 +4049,12 @@ mod tests {
         std::fs::write(&path, "colours = \n").unwrap();
         let _ = a.update(Message::ConfigChanged);
         assert_eq!(a.settings.colours, Colours::Gray);
-        assert!(a.status.as_deref().unwrap().starts_with("Settings: "));
+        assert!(a.log.last_text().unwrap().starts_with("Settings: "));
         // A bad value gives the default and says so.
         std::fs::write(&path, "[appearance]\ncolours = \"teal\"\n").unwrap();
         let _ = a.update(Message::ConfigChanged);
         assert_eq!(a.settings.colours, Colours::Blossom);
-        assert!(a.status.as_deref().unwrap().contains("teal"));
+        assert!(a.log.last_text().unwrap().contains("teal"));
     }
 
     #[test]
@@ -3550,6 +4131,7 @@ mod tests {
             headings: 0,
             open_tasks: 0,
             conflict: false,
+            modified_ns: 0,
         }]);
         a.sidebar = false;
         let _ = a.update(Message::NewFile(NewFileMsg::Open));
@@ -3558,7 +4140,7 @@ mod tests {
         let _ = a.update(Message::NewFile(NewFileMsg::Name("Inbox".into())));
         let _ = a.update(Message::NewFile(NewFileMsg::Create));
         assert_eq!(a.awaiting, Awaiting::Nothing);
-        assert!(a.status.as_deref().unwrap().contains("exists"));
+        assert!(a.log.last_text().unwrap().contains("exists"));
         let _ = a.view();
         let _ = a.update(Message::NewFile(NewFileMsg::Name("work/garden".into())));
         let _ = a.update(Message::NewFile(NewFileMsg::Title("Garden".into())));
@@ -3580,7 +4162,7 @@ mod tests {
             a.file.as_ref().map(|f| f.path.as_str()),
             Some("work/garden.org")
         );
-        assert!(a.notice.is_some(), "with undo");
+        assert!(a.log.can_undo(), "with undo");
         // Cancel closes the form.
         let _ = a.update(Message::NewFile(NewFileMsg::Open));
         let _ = a.update(Message::NewFile(NewFileMsg::Cancel));
@@ -3675,6 +4257,7 @@ mod tests {
                     headings: 0,
                     open_tasks: 0,
                     conflict: false,
+                    modified_ns: 0,
                 })
                 .to_vec(),
         );
@@ -3813,6 +4396,7 @@ mod tests {
                         headings: 0,
                         open_tasks: 0,
                         conflict: false,
+                        modified_ns: 0,
                     })
                     .collect::<Vec<_>>(),
             )
@@ -4027,14 +4611,14 @@ mod tests {
         let _ = a.update(Message::VaultInput(target.display().to_string()));
         assert!(a.vault_exists);
         let _ = a.update(Message::OpenTyped);
-        assert!(a.status.is_none());
+        assert!(a.log.last_text().is_none());
         // A file in the way is reported.
         let file = dir.path().join("f");
         std::fs::write(&file, "").unwrap();
         let _ = a.update(Message::VaultInput(file.display().to_string()));
         assert!(!a.vault_exists);
         let _ = a.update(Message::OpenTyped);
-        assert!(a.status.as_deref().unwrap().starts_with("Couldn't create"));
+        assert!(a.log.last_text().unwrap().starts_with("Couldn't create"));
     }
 
     fn type_text(a: &mut App, s: &str) {
@@ -4088,11 +4672,12 @@ mod tests {
             message: "Archived to b.org_archive".into(),
         };
         let _ = a.update(Message::Worker(Event::Done(Arc::new(out))));
-        assert!(
-            matches!(&a.notice, Some((m, Some(c))) if m.starts_with("Archived") && c.len() == 1)
-        );
+        // S12 R2: the line offers Undo; Undo sends the changes back.
+        assert!(a.log.last_text().unwrap().starts_with("Archived"));
+        assert!(a.log.can_undo());
+        let _ = a.view();
         let _ = a.update(Message::UndoOp);
-        assert!(a.notice.is_none());
+        assert!(!a.log.can_undo());
     }
 
     #[test]
@@ -4152,6 +4737,190 @@ mod tests {
         assert!(a.capture.is_some() && a.awaiting == Awaiting::Nothing);
         let _ = a.update(Message::CaptureCancel);
         assert!(a.capture.is_none());
+    }
+
+    #[test]
+    fn capture_files_into_the_open_file() {
+        // S13 R1–R3.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let label = |t: &blossom_vault::config::Template| format!("{} — {}", t.key, t.name);
+        let capture_file = |a: &mut App, sent: &crate::worker::Recorder| {
+            let _ = a.update(Message::EditorAction(Action::Edit(Edit::Insert('x'))));
+            let _ = a.update(Message::CaptureSave);
+            let file = sent.take().into_iter().find_map(|r| match r {
+                Request::Run(Op::Capture { file, .. }) => Some(file),
+                _ => None,
+            });
+            let _ = a.update(Message::CaptureCancel);
+            a.awaiting = Awaiting::Nothing;
+            a.capture = None;
+            file
+        };
+        // The TODO template follows the open file.
+        let _ = a.update(Message::OpenCapture);
+        let todo = label(&a.template.templates[1]);
+        let _ = a.update(Message::CaptureTemplate(todo));
+        let _ = a.view();
+        assert_eq!(capture_file(&mut a, &sent).as_deref(), Some("a.org"));
+        // The journal keeps its own file.
+        let _ = a.update(Message::OpenCapture);
+        let journal = label(&a.template.templates[2]);
+        let _ = a.update(Message::CaptureTemplate(journal));
+        assert_eq!(capture_file(&mut a, &sent).as_deref(), Some("journal.org"));
+        // The picker changes it.
+        let _ = a.update(Message::OpenCapture);
+        let _ = a.update(Message::CaptureFile("inbox.org".into()));
+        assert_eq!(capture_file(&mut a, &sent).as_deref(), Some("inbox.org"));
+        // No file open: the inbox.
+        a.file = None;
+        let _ = a.update(Message::OpenCapture);
+        assert_eq!(capture_file(&mut a, &sent).as_deref(), Some("inbox.org"));
+    }
+
+    #[test]
+    fn dragging_a_heading_onto_a_file_moves_it() {
+        // S13 R6–R9.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* one\n* two\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let moves = |sent: &crate::worker::Recorder| -> Vec<(usize, String)> {
+            sent.take()
+                .into_iter()
+                .filter_map(|r| match r {
+                    Request::Run(Op::Refile {
+                        heading,
+                        file,
+                        under: None,
+                    }) => Some((heading.index, file)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let at = |x: f32| Message::Pointer(Pointer::Moved(iced::Point::new(x, 5.0)));
+        // A click (no movement) moves nothing.
+        let _ = a.update(Message::HoverHeading(1, true));
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        let _ = a.update(at(0.0));
+        let _ = a.update(Message::HoverFile("b.org".into(), true));
+        let _ = a.update(Message::Pointer(Pointer::Released));
+        assert_eq!(moves(&sent), Vec::new());
+        // A drag onto b.org moves heading 1 there.
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        let _ = a.update(at(0.0));
+        let _ = a.update(at(20.0));
+        assert!(a.drag.as_ref().unwrap().active);
+        let _ = a.view();
+        let _ = a.update(Message::Pointer(Pointer::Released));
+        assert_eq!(moves(&sent), [(1, "b.org".to_string())]);
+        assert!(a.drag.is_none());
+        // Onto its own file: nothing.
+        let _ = a.update(Message::HoverFile("b.org".into(), false));
+        let _ = a.update(Message::HoverFile("a.org".into(), true));
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        let _ = a.update(at(0.0));
+        let _ = a.update(at(20.0));
+        let _ = a.update(Message::Pointer(Pointer::Released));
+        assert_eq!(moves(&sent), Vec::new());
+        // Esc cancels a drag.
+        let _ = a.update(Message::HoverFile("c.org".into(), true));
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        let _ = a.update(at(0.0));
+        let _ = a.update(at(20.0));
+        let _ = a.update(Message::Key(keyboard::Event::KeyPressed {
+            key: Key::Named(keyboard::key::Named::Escape),
+            modified_key: Key::Named(keyboard::key::Named::Escape),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        }));
+        let _ = a.update(Message::Pointer(Pointer::Released));
+        assert_eq!(moves(&sent), Vec::new());
+        // Not while editing.
+        let _ = a.update(Message::StartEditing);
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        assert!(a.drag.is_none());
+    }
+
+    #[test]
+    fn the_log_panel_resizes_and_filters() {
+        // S12 R5, R11.
+        let mut a = loaded("* one\n");
+        a.say("Saved a.org");
+        a.say("Couldn't read b.org");
+        let _ = a.update(Message::ToggleLog);
+        assert!(a.log.open);
+        assert_eq!(a.log_content.text().lines().count(), 2);
+        let _ = a.update(Message::LogFilter("error".into()));
+        assert_eq!(a.log_content.text().trim_end().lines().count(), 1);
+        // Edits to the log are ignored.
+        let _ = a.update(Message::LogAction(Action::Edit(Edit::Insert('x'))));
+        assert!(!a.log_content.text().contains('x'));
+        // Dragging the top edge up by 100 makes it 100 taller.
+        let at = |y: f32| Message::Pointer(Pointer::Moved(iced::Point::new(5.0, y)));
+        let _ = a.update(Message::LogResize);
+        let _ = a.update(at(500.0));
+        let _ = a.update(at(400.0));
+        assert!((a.log.height - (log::HEIGHT + 100.0)).abs() < 0.1);
+        let _ = a.update(Message::Pointer(Pointer::Released));
+        let _ = a.update(at(100.0));
+        assert!((a.log.height - (log::HEIGHT + 100.0)).abs() < 0.1, "ended");
+        let _ = a.view();
+        let _ = a.update(Message::ToggleLog);
+        assert!(!a.log.open);
+    }
+
+    #[test]
+    fn the_file_order_is_remembered_per_folder() {
+        // S18 R1.
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.toml");
+        let mut a = loaded("* one\n").with_state(Some(state.clone()));
+        a.root = Some(PathBuf::from("/v"));
+        assert_eq!(a.file_sort(), tree::Sort::Name);
+        let _ = a.update(Message::SortFiles(tree::Sort::Changed));
+        assert_eq!(a.file_sort(), tree::Sort::Changed);
+        assert!(std::fs::read_to_string(&state).unwrap().contains("changed"));
+        let _ = a.update(Message::ExpandFiles(true));
+        assert!(a.files_expanded);
+        let _ = a.view();
+        let _ = a.update(Message::SortFiles(tree::Sort::Name));
+        assert!(!std::fs::read_to_string(&state).unwrap().contains("changed"));
+    }
+
+    #[test]
+    fn long_work_goes_to_the_log() {
+        // S12 R7, R9.
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::Worker(Event::Log(
+            log::Kind::Info,
+            "Connecting to huggingface.co…".into(),
+        )));
+        assert_eq!(a.log.last_text(), Some("Connecting to huggingface.co…"));
+        let em = |done| meaning::Status::Embedding { done, total: 10 };
+        let _ = a.update(Message::Worker(Event::Meaning(em(0))));
+        let _ = a.update(Message::Worker(Event::Meaning(em(5))));
+        assert!(
+            a.log
+                .last_text()
+                .unwrap()
+                .starts_with("Reading 10 headings")
+        );
+        let _ = a.view();
+        let _ = a.update(Message::Worker(Event::Meaning(meaning::Status::Ready)));
+        assert!(a.log.last_text().unwrap().contains("read every heading"));
+        let failed = meaning::Status::Failed("Couldn't download the model".into());
+        let _ = a.update(Message::Worker(Event::Meaning(failed.clone())));
+        let _ = a.update(Message::Worker(Event::Meaning(failed)));
+        assert!(
+            a.log.text().ends_with("Couldn't download the model\n"),
+            "said once"
+        );
     }
 
     #[test]
@@ -4340,7 +5109,7 @@ mod tests {
             file: "b.org".into(),
             link: "z.png".into(),
         }));
-        assert!(a.status.as_deref().unwrap().contains("isn't linked"));
+        assert!(a.log.last_text().unwrap().contains("isn't linked"));
     }
 
     #[test]
@@ -4494,7 +5263,7 @@ mod tests {
         assert_eq!(text_of(&a), "* [#A] buy milk  :home:errand:\n");
         let _ = a.update(Message::Input(Field::Scheduled, "next week".into()));
         let _ = a.update(Message::Apply(Field::Scheduled));
-        assert!(a.status.as_deref().unwrap().contains("Couldn't read"));
+        assert!(a.log.last_text().unwrap().contains("Couldn't read"));
         // Each change is its own undo step.
         let _ = a.update(Message::Undo);
         let _ = a.update(Message::Undo);
@@ -4611,10 +5380,10 @@ mod tests {
         assert!(a.worker.is_none());
         assert_eq!(a.worker_runs, 1);
         assert_eq!(a.pending.as_ref().map(|o| &o.root), Some(&root));
-        assert!(a.status.as_deref().unwrap().contains("restarted"));
+        assert!(a.log.last_text().unwrap().contains("restarted"));
         let _ = a.update(Message::Worker(Event::Opened(root.clone())));
         assert_eq!(a.file.as_ref().map(|f| f.path.as_str()), Some("a.org"));
-        assert!(a.status.as_deref().unwrap().contains("restarted"));
+        assert!(a.log.last_text().unwrap().contains("restarted"));
         let rev = vault.revision("a.org").unwrap();
         let _ = a.update(Message::Worker(Event::Document(
             "a.org".into(),
@@ -4635,7 +5404,7 @@ mod tests {
         std::fs::write(root.join("a.org"), "* emacs\n").unwrap();
         let _ = a.update(Message::SetKeyword("TODO".into()));
         assert_eq!(read(), "* emacs\n");
-        assert!(a.status.as_deref().unwrap().contains("a.org.unsaved-"));
+        assert!(a.log.last_text().unwrap().contains("a.org.unsaved-"));
     }
 
     #[test]
@@ -4674,7 +5443,7 @@ mod tests {
         assert_eq!(a.save_state(a.file.as_ref().unwrap()), "Not saved");
         // Closing is refused once.
         let _ = a.update(Message::CloseRequested);
-        assert!(a.status.as_deref().unwrap().contains("close again"));
+        assert!(a.log.last_text().unwrap().contains("close again"));
         let _ = a.update(Message::UseDisk);
         assert_eq!(text_of(&a), "* one theirs\n");
         assert!(!a.disk["a.org"].dirty());
@@ -4707,19 +5476,21 @@ mod tests {
                 headings: 1,
                 open_tasks: 0,
                 conflict: false,
+                modified_ns: 0,
             },
             FileInfo {
                 path: "b.org".into(),
                 headings: 1,
                 open_tasks: 0,
                 conflict: false,
+                modified_ns: 0,
             },
         ]);
         let _ = a.update(Message::SelectFile("notes/a.org".into()));
         let _ = a.update(Message::Link("file:../b.org".into()));
         assert_eq!(a.file.as_ref().unwrap().path, "b.org");
         let _ = a.update(Message::Link("id:123".into()));
-        assert!(a.status.as_deref().unwrap().contains("not supported"));
+        assert!(a.log.last_text().unwrap().contains("not supported"));
         assert_eq!(normalize("a/./b/../c.org"), "a/c.org");
     }
 

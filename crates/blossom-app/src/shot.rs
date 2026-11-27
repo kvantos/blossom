@@ -10,7 +10,8 @@
 //! `BLOSSOM_SCREENSHOT_AGENDA` (`week`, `month`, `quarter` or `year`; its
 //! file menu open with `BLOSSOM_SCREENSHOT_AGENDA_MENU`, the Nth item's
 //! card with `BLOSSOM_SCREENSHOT_AGENDA_CARD=N`), saves a screenshot of the window as
-//! PNG and exits. `BLOSSOM_THEME` (`light`, `dark`, or
+//! PNG and exits. `BLOSSOM_SCREENSHOT_LOG` opens the message log with sample
+//! messages. `BLOSSOM_THEME` (`light`, `dark`, or
 //! `solarized-`/`gray-` + `light`/`dark`) overrides the saved theme. Used
 //! to check the UI without a screenshot tool; not part of normal use.
 
@@ -57,6 +58,8 @@ pub struct Plan {
     /// Open this diagram (a link path in the file; `new` for a blank one)
     /// before capturing.
     pub diagram: Option<String>,
+    /// Open the message log with sample messages (`BLOSSOM_SCREENSHOT_LOG`).
+    pub log: bool,
 }
 
 /// `BLOSSOM_THEME`'s value: `light`, `dark`, `solarized-dark`, `gray-light`…
@@ -117,6 +120,7 @@ impl Plan {
                     _ => None,
                 }),
             diagram: std::env::var("BLOSSOM_SCREENSHOT_DIAGRAM").ok(),
+            log: std::env::var_os("BLOSSOM_SCREENSHOT_LOG").is_some(),
         })
     }
 }

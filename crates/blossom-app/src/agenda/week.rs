@@ -17,8 +17,20 @@ use crate::style;
 /// The hour grid's scrollable, to open it on the working hours.
 pub const GRID: &str = "agenda-week-grid";
 
-/// The height of one hour.
+/// The tallest an hour gets: a tall window shows the whole day at this
+/// size and leaves the rest empty.
 pub const HOUR: f32 = 40.0;
+
+/// The shortest an hour gets. Hours shrink toward this so the whole day
+/// fits; below it the grid scrolls (S06 R8), so this is also the height the
+/// scroll to the working hours counts with.
+pub const MIN_HOUR: f32 = 22.0;
+
+/// The height of an hour when the grid gets `height` pixels.
+#[must_use]
+pub fn hour_for(height: f32) -> f32 {
+    (height / 24.0).clamp(MIN_HOUR, HOUR)
+}
 
 /// The width of each hour-label column.
 const GUTTER: f32 = 58.0;
@@ -55,7 +67,7 @@ fn reference(from: NaiveDate, today: NaiveDate) -> NaiveDate {
 
 /// One zone's hour labels: `04:00`, with the day under it where the day
 /// there changes.
-fn zone_column<'a>(tz: Option<chrono_tz::Tz>, day: NaiveDate) -> Element<'a, Message> {
+fn zone_column<'a>(tz: Option<chrono_tz::Tz>, day: NaiveDate, hour: f32) -> Element<'a, Message> {
     let cells = (0..24).map(|h| {
         let label = match tz {
             None => (format!("{h:02}:00"), None),
@@ -82,7 +94,7 @@ fn zone_column<'a>(tz: Option<chrono_tz::Tz>, day: NaiveDate) -> Element<'a, Mes
         }
         container(c)
             .width(GUTTER)
-            .height(HOUR)
+            .height(hour)
             .padding(iced::Padding::default().right(6).top(2))
             .into()
     });
@@ -123,8 +135,8 @@ fn zone_header<'a>(tz: Option<chrono_tz::Tz>, day: NaiveDate) -> Element<'a, Mes
     .into()
 }
 
-/// The week view.
-pub fn view<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
+/// The days shown and the hour-label columns (other zones, then local).
+fn layout(v: &View<'_>) -> (Vec<NaiveDate>, NaiveDate, Vec<Option<chrono_tz::Tz>>, f32) {
     let (from, _) = v.place.shown(v.prefs);
     let days: Vec<NaiveDate> = (0..7).map(|i| from + Days::new(i)).collect();
     let refday = reference(from, v.today);
@@ -137,7 +149,12 @@ pub fn view<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
         .chain([None])
         .collect();
     let gutter = GUTTER * f32::from(u16::try_from(zones.len()).unwrap_or(1));
+    (days, refday, zones, gutter)
+}
 
+/// The week's day headers and its untimed items.
+pub fn head<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
+    let (days, refday, zones, gutter) = layout(v);
     let header = Row::from_iter(
         zones
             .iter()
@@ -154,24 +171,24 @@ pub fn view<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
             .align_x(iced::Right),
         Row::from_iter(days.iter().map(|d| untimed(cal, *d, v))),
     ];
+    column![header, all_day]
+        .padding(iced::Padding::default().left(8).right(14))
+        .into()
+}
 
+/// The 24-hour grid, `hour` pixels an hour, in its own scroll box that
+/// fills the space it is given (S06 R8).
+pub fn grid<'a>(cal: &'a Calendar, v: &View<'a>, hour: f32) -> Element<'a, Message> {
+    let (days, refday, zones, _) = layout(v);
     let grid = Row::from_iter(
         zones
             .iter()
-            .map(|z| zone_column(*z, refday))
-            .chain(days.iter().map(|d| day_column(cal, *d, v))),
+            .map(|z| zone_column(*z, refday, hour))
+            .chain(days.iter().map(|d| day_column(cal, *d, v, hour))),
     );
-    // The working hours fit; the rest is a scroll away.
-    let (w0, w1) = v.prefs.work;
-    #[allow(clippy::cast_precision_loss)]
-    let shown = (w1 - w0).clamp(8, 14) as f32 + 0.5;
-    column![
-        header,
-        all_day,
-        scrollable(grid).id(grid_id()).height(shown * HOUR)
-    ]
-    .padding(iced::Padding::default().left(8).right(14).bottom(10))
-    .into()
+    container(scrollable(grid).id(grid_id()).height(Fill))
+        .padding(iced::Padding::default().left(8).right(14).bottom(10))
+        .into()
 }
 
 fn day_header<'a>(d: NaiveDate, today: NaiveDate) -> Element<'a, Message> {
@@ -350,13 +367,18 @@ fn portion<'a>(n: u16) -> Option<Element<'a, Message>> {
 
 /// A day's column: the hour slots, the timed items over them, and the
 /// line for now in today's column.
-fn day_column<'a>(cal: &'a Calendar, d: NaiveDate, v: &View<'a>) -> Element<'a, Message> {
+fn day_column<'a>(
+    cal: &'a Calendar,
+    d: NaiveDate,
+    v: &View<'a>,
+    hour: f32,
+) -> Element<'a, Message> {
     let (w0, w1) = v.prefs.work;
     let slots = Column::from_iter((0..24).map(|h| {
         let off = h < w0 || h >= w1;
         container(space())
             .width(Fill)
-            .height(HOUR)
+            .height(hour)
             .style(move |theme: &Theme| shade(theme, off))
             .into()
     }));
@@ -379,8 +401,8 @@ fn day_column<'a>(cal: &'a Calendar, d: NaiveDate, v: &View<'a>) -> Element<'a, 
         cols.extend(portion(n - lane - 1));
         layers.push(
             column![
-                space().height(start * HOUR),
-                Row::from_iter(cols).height((end - start) * HOUR)
+                space().height(start * hour),
+                Row::from_iter(cols).height((end - start) * hour)
             ]
             .into(),
         );
@@ -388,7 +410,7 @@ fn day_column<'a>(cal: &'a Calendar, d: NaiveDate, v: &View<'a>) -> Element<'a, 
     if d == v.today {
         layers.push(
             column![
-                space().height((v.now * HOUR - 1.0).max(0.0)),
+                space().height((v.now * hour - 1.0).max(0.0)),
                 container(space())
                     .height(2)
                     .width(Fill)
@@ -400,7 +422,7 @@ fn day_column<'a>(cal: &'a Calendar, d: NaiveDate, v: &View<'a>) -> Element<'a, 
             .into(),
         );
     }
-    stack(layers).width(Fill).height(HOUR * 24.0).into()
+    stack(layers).width(Fill).height(hour * 24.0).into()
 }
 
 /// A timed item in the grid.

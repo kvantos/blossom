@@ -21,6 +21,8 @@ pub struct State {
     pub timeline_closed: bool,
     /// Notes folder → the files the agenda shows, when not all of them.
     pub agenda_files: BTreeMap<String, Vec<String>>,
+    /// Notes folder → the sidebar's order, when not by name (S18 R1).
+    pub file_sort: BTreeMap<String, crate::tree::Sort>,
 }
 
 /// `state.toml` in the platform data folder.
@@ -88,6 +90,26 @@ impl State {
         }
     }
 
+    /// The sidebar's order in `root`.
+    #[must_use]
+    pub fn file_sort(&self, root: &Path) -> crate::tree::Sort {
+        self.file_sort
+            .get(&State::key(root))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Orders `root`'s sidebar by `sort` (by name is the default, so it is
+    /// not stored).
+    pub fn set_file_sort(&mut self, root: &Path, sort: crate::tree::Sort) {
+        let key = State::key(root);
+        if sort == crate::tree::Sort::default() {
+            self.file_sort.remove(&key);
+        } else {
+            self.file_sort.insert(key, sort);
+        }
+    }
+
     /// Remembers `file` as open in `root`; whether that changed anything.
     pub fn set_last_file(&mut self, root: &Path, file: &str) -> bool {
         let key = State::key(root);
@@ -119,6 +141,7 @@ mod tests {
             headings: 0,
             open_tasks: 0,
             conflict: false,
+            modified_ns: 0,
         }
     }
 

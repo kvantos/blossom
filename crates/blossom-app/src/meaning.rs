@@ -76,6 +76,46 @@ pub enum Status {
     Failed(String),
 }
 
+/// `127 MB`, or `690 KB` for a small file.
+#[cfg(feature = "builtin-model")]
+fn size(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{} MB", bytes / 1_000_000)
+    } else {
+        format!("{} KB", bytes.div_ceil(1000))
+    }
+}
+
+/// A failed download in plain words, with what to do (S12 R8).
+#[cfg_attr(not(feature = "builtin-model"), allow(dead_code))]
+fn download_problem(error: &str) -> String {
+    let e = error.to_lowercase();
+    let offline = [
+        "dns",
+        "resolve",
+        "connect",
+        "timed out",
+        "timeout",
+        "network",
+        "unreachable",
+    ];
+    if offline.iter().any(|w| e.contains(w)) {
+        "Couldn't download the model: huggingface.co didn't answer. Check your internet \
+         connection, then press Try again."
+            .into()
+    } else if e.contains("sha-256") || e.contains("larger than") {
+        "Couldn't download the model: a file arrived damaged or changed, so it was thrown away. \
+         Press Try again; if it happens again, the model may have moved (please report it)."
+            .into()
+    } else if e.contains("no space") || e.contains("permission") || e.contains("read-only") {
+        format!(
+            "Couldn't save the model to disk ({error}). Free some space or check the folder's permissions, then press Try again."
+        )
+    } else {
+        format!("Couldn't download the model ({error}). Press Try again.")
+    }
+}
+
 /// A query to answer.
 #[derive(Clone, Debug)]
 pub struct Ask {
@@ -308,6 +348,9 @@ impl State {
 
     #[cfg(feature = "builtin-model")]
     fn download(&mut self) {
+        use blossom_semantic::Step;
+
+        use crate::log::Kind;
         let (Ok(Backend::Builtin(m)), Some(data_dir)) = (&self.backend, self.data_dir.clone())
         else {
             return;
@@ -317,10 +360,46 @@ impl State {
         let cancel = Arc::clone(&self.cancel);
         let mb = |b: u64| b / 1_000_000;
         let total = m.download_mb();
+        self.note(
+            Kind::Info,
+            format!(
+                "Downloading the {} model for search by meaning ({total} MB, only once) to {}",
+                m.display_name(),
+                m.dir(&data_dir).display()
+            ),
+        );
         self.emit_status(Status::Downloading { done: 0, total });
+        // The last tenth reported, so the log gets a line every 10 %.
+        let mut tenth = 0;
         let result = blossom_semantic::download(m, &data_dir, &mut |p| {
             if cancel.load(Ordering::Relaxed) {
                 return ControlFlow::Break(());
+            }
+            match &p.step {
+                Some(Step::Connecting(host)) => {
+                    self.note(Kind::Info, format!("Connecting to {host}…"));
+                }
+                Some(Step::Fetching(name, bytes)) => {
+                    self.note(Kind::Info, format!("Fetching {name} ({})…", size(*bytes)));
+                }
+                Some(Step::Verified(name)) => {
+                    self.note(
+                        Kind::Info,
+                        format!("{name} arrived and its checksum matches"),
+                    );
+                }
+                Some(Step::AlreadyThere(name)) => {
+                    self.note(Kind::Info, format!("{name} is already downloaded"));
+                }
+                None => {}
+            }
+            let now = (p.done * 10).checked_div(p.total).unwrap_or(10);
+            if now > tenth && now < 10 {
+                tenth = now;
+                self.note(
+                    Kind::Info,
+                    format!("Downloaded {} % ({} of {total} MB)", now * 10, mb(p.done)),
+                );
             }
             if self
                 .last_progress
@@ -336,17 +415,31 @@ impl State {
         });
         match result {
             Ok(()) => {
+                self.note(
+                    Kind::Done,
+                    format!("Downloaded the {} model", m.display_name()),
+                );
                 self.blocked = false;
                 self.answered = false;
             }
             Err(_) if self.cancel.load(Ordering::Relaxed) => {
+                self.note(
+                    Kind::Info,
+                    "Stopped the download; the files that arrived are kept for next time".into(),
+                );
                 self.emit_status(Status::NeedsDownload {
                     model: m.display_name().into(),
                     mb: m.download_mb(),
                 });
             }
-            Err(e) => self.fail(format!("Couldn't download the model: {e}")),
+            Err(e) => self.fail(download_problem(&e.to_string())),
         }
+    }
+
+    /// A line for the message log.
+    #[cfg(feature = "builtin-model")]
+    fn note(&mut self, kind: crate::log::Kind, text: String) {
+        (self.out)(Event::Log(kind, text));
     }
 
     #[cfg(not(feature = "builtin-model"))]
@@ -455,5 +548,22 @@ impl State {
                 Err(e) => (self.out)(Event::Error(format!("Couldn't save the vectors: {e}"))),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_problems_in_plain_words() {
+        // S12 R8.
+        let p = download_problem("downloading https://x: io: Connection refused (os error 111)");
+        assert!(p.contains("Check your internet connection"), "{p}");
+        let p = download_problem("downloading https://x: got 3 bytes with SHA-256 ab, expected 4");
+        assert!(p.contains("damaged"), "{p}");
+        let p = download_problem("No space left on device (os error 28)");
+        assert!(p.contains("Free some space"), "{p}");
+        assert!(download_problem("odd").ends_with("Press Try again."));
     }
 }

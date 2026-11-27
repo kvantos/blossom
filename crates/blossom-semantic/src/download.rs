@@ -15,13 +15,29 @@ use sha2::{Digest, Sha256};
 use crate::SemanticError;
 use crate::model::{Model, ModelFile};
 
-/// Bytes downloaded so far, of the model's total.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Bytes downloaded so far, of the model's total, and the step reached
+/// when this call marks one.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadProgress {
     /// Bytes in place or received.
     pub done: u64,
     /// The model's total size.
     pub total: u64,
+    /// A step worth telling the user about; `None` for plain progress.
+    pub step: Option<Step>,
+}
+
+/// A step of a download, for a log of what happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// About to contact this host.
+    Connecting(String),
+    /// Fetching a file of this many bytes.
+    Fetching(String, u64),
+    /// A file arrived and matched its size and SHA-256.
+    Verified(String),
+    /// A file was already there in full, so it isn't fetched again.
+    AlreadyThere(String),
 }
 
 /// Downloads `model` into `model.dir(data_dir)`. `progress` hears now and
@@ -60,12 +76,32 @@ fn download_files(
     let agent = ureq::Agent::new_with_config(config);
     let total = files.iter().map(|f| f.size).sum();
     let mut done = 0;
+    let tell =
+        |progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>, done: u64, step: Step| {
+            let _ = progress(DownloadProgress {
+                done,
+                total,
+                step: Some(step),
+            });
+        };
+    let mut connected = false;
     for f in files {
         let path = dir.join(f.name);
         if fs::metadata(&path).is_ok_and(|m| m.len() == f.size) {
             done += f.size;
+            tell(progress, done, Step::AlreadyThere(f.name.to_string()));
             continue;
         }
+        if !connected {
+            connected = true;
+            let host = base
+                .split("://")
+                .nth(1)
+                .and_then(|rest| rest.split('/').next())
+                .unwrap_or(base);
+            tell(progress, done, Step::Connecting(host.to_string()));
+        }
+        tell(progress, done, Step::Fetching(f.name.to_string(), f.size));
         let url = format!("{base}/{}", f.name);
         let fail = |what: String| SemanticError::Embed(format!("downloading {url}: {what}"));
         let resp = agent.get(&url).call().map_err(|e| fail(e.to_string()))?;
@@ -90,6 +126,7 @@ fn download_files(
             let step = DownloadProgress {
                 done: done + got,
                 total,
+                step: None,
             };
             if progress(step).is_break() {
                 break Err(SemanticError::Embed("download stopped".into()));
@@ -113,8 +150,13 @@ fn download_files(
         }
         fs::rename(&part, &path)?;
         done += f.size;
+        tell(progress, done, Step::Verified(f.name.to_string()));
     }
-    let _ = progress(DownloadProgress { done, total });
+    let _ = progress(DownloadProgress {
+        done,
+        total,
+        step: None,
+    });
     Ok(())
 }
 
@@ -223,16 +265,30 @@ mod tests {
         assert!(!dir.path().join("b.bin.part").exists());
         // Carrying on fetches the rest.
         let mut last = None;
+        let mut steps = Vec::new();
         download_files(&base, &files, dir.path(), &mut |p| {
+            steps.extend(p.step.clone());
             last = Some(p);
             ControlFlow::Continue(())
         })
         .unwrap();
+        // The steps, for the app's message log (S12 R7).
+        let host = base.split("://").nth(1).unwrap().split('/').next().unwrap();
+        assert_eq!(
+            steps,
+            [
+                Step::AlreadyThere("a.json".into()),
+                Step::Connecting(host.into()),
+                Step::Fetching("b.bin".into(), 600_000),
+                Step::Verified("b.bin".into()),
+            ]
+        );
         assert_eq!(
             last,
             Some(DownloadProgress {
                 done: 600_005,
-                total: 600_005
+                total: 600_005,
+                step: None,
             })
         );
         assert_eq!(fs::read(dir.path().join("b.bin")).unwrap(), b);

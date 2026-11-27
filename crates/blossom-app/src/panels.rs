@@ -89,7 +89,7 @@ pub fn refile_view(p: &RefilePicker) -> Element<'_, Message> {
     };
     panel(
         column![
-            text(format!("Refile “{}”", p.heading.title))
+            text(format!("Move “{}” to…", p.heading.title))
                 .size(18)
                 .font(bold()),
             text("Moves it, with its children, to the end of the chosen heading or file.")

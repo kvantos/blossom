@@ -271,6 +271,9 @@ pub enum Event {
     Done(Arc<Outcome>),
     /// An undo succeeded.
     Restored(String),
+    /// A step of long work, for the message log (S12 R7).
+    #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // downloads only
+    Log(crate::log::Kind, String),
     /// An image's bytes, or `None` when it can't be read.
     Image {
         /// The org file.
@@ -1213,6 +1216,7 @@ fn file_infos(o: &Open) -> Vec<FileInfo> {
                 headings,
                 open_tasks,
                 conflict: listing.conflicts.iter().any(|c| c.path == f.path),
+                modified_ns: f.revision.mtime_ns,
             }
         })
         .collect()

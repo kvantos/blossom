@@ -13,10 +13,10 @@ use blossom_core::capture::{self, Context};
 use blossom_vault::config::Template;
 use chrono::NaiveDateTime;
 use iced::widget::text_editor::{Content, Cursor, Position};
-use iced::widget::{Column, button, pick_list, row, text, text_editor, text_input};
+use iced::widget::{Column, button, pick_list, row, space, text, text_editor, text_input};
 use iced::{Element, Fill, Font, Theme};
 
-use crate::app::{Message, dim};
+use crate::app::{Message, dim, with_hint};
 use crate::editor;
 use crate::file::{Group, TYPING_GROUP, UNDO_LIMIT};
 use crate::fonts;
@@ -33,6 +33,11 @@ type Step = (String, Cursor);
 pub struct CaptureEditor {
     /// Index into the templates.
     pub template: usize,
+    /// The file the entry goes to: the template's, or the open file for a
+    /// template that follows it (S13 R1); the header's picker changes it.
+    pub file: String,
+    /// The file open when capture started, if any.
+    open_file: Option<String>,
     /// The template's prompts.
     pub prompts: Vec<String>,
     /// One answer per prompt.
@@ -51,11 +56,18 @@ pub struct CaptureEditor {
 }
 
 impl CaptureEditor {
-    /// Capture with template `template`.
+    /// Capture with template `template`, while `open_file` is open.
     #[must_use]
-    pub fn new(templates: &[Template], template: usize, now: NaiveDateTime) -> CaptureEditor {
+    pub fn new(
+        templates: &[Template],
+        template: usize,
+        now: NaiveDateTime,
+        open_file: Option<&str>,
+    ) -> CaptureEditor {
         let mut c = CaptureEditor {
             template,
+            file: String::new(),
+            open_file: open_file.map(String::from),
             prompts: Vec::new(),
             answers: Vec::new(),
             content: Content::new(),
@@ -76,6 +88,10 @@ impl CaptureEditor {
             return;
         };
         self.template = index;
+        self.file = match &self.open_file {
+            Some(open) if t.follows_open_file => open.clone(),
+            _ => t.file.clone(),
+        };
         let old: Vec<(String, String)> = self
             .prompts
             .iter()
@@ -182,43 +198,71 @@ pub fn template_label(t: &Template) -> String {
     format!("{} — {}", t.key, t.name)
 }
 
-/// Capture, in the main area.
-pub fn view<'a>(
+/// Where the entry goes, the template, Discard and Save.
+fn header<'a>(
     c: &'a CaptureEditor,
     templates: &'a [Template],
-    keywords: &Keywords,
-    settings: &Settings,
+    files: &[String],
 ) -> Element<'a, Message> {
-    let font = fonts::named(settings.editor_font.as_deref(), Font::MONOSPACE);
     let labels: Vec<String> = templates.iter().map(template_label).collect();
     let current = templates.get(c.template).map(template_label);
-    let target = templates.get(c.template).map_or_else(String::new, |t| {
-        format!("New entry → {}, {}", t.file, t.target.describe())
-    });
+    let target = templates
+        .get(c.template)
+        .map_or_else(String::new, |t| format!("· {}", t.target.describe()));
+    let mut choices: Vec<String> = files.to_vec();
+    if !choices.contains(&c.file) {
+        choices.insert(0, c.file.clone());
+    }
     let save = if cfg!(target_os = "macos") {
-        "⌘Enter saves"
+        "⌘Enter"
     } else {
-        "Ctrl+Enter saves"
+        "Ctrl+Enter"
     };
-    let mut parts: Vec<Element<'a, Message>> = vec![
-        row![
-            text(target).size(13).style(dim).width(Fill),
+    row![
+        text("New entry in").size(13).style(dim),
+        with_hint(
+            pick_list(choices, Some(c.file.clone()), Message::CaptureFile)
+                .text_size(13)
+                .padding([3, 8]),
+            "The file the entry goes into",
+        ),
+        text(target).size(13).style(dim),
+        space::horizontal().width(Fill),
+        with_hint(
             pick_list(labels, current, Message::CaptureTemplate)
                 .text_size(13)
                 .padding([3, 8]),
-            text(format!("{save}, Esc discards")).size(12).style(dim),
+            "The capture template: what the new entry starts with",
+        ),
+        with_hint(
             button(text("Discard").size(13))
                 .on_press(Message::CaptureCancel)
                 .padding([3, 10])
                 .style(button::secondary),
+            "Throw this entry away (Esc)",
+        ),
+        with_hint(
             button(text("Save").size(13))
                 .on_press(Message::CaptureSave)
                 .padding([3, 10]),
-        ]
-        .spacing(10)
-        .align_y(iced::Center)
-        .into(),
-    ];
+            format!("Save the entry into the file ({save})"),
+        )
+    ]
+    .spacing(10)
+    .align_y(iced::Center)
+    .into()
+}
+
+/// Capture, in the main area.
+pub fn view<'a>(
+    c: &'a CaptureEditor,
+    templates: &'a [Template],
+    files: &[String],
+    keywords: &Keywords,
+    settings: &Settings,
+) -> Element<'a, Message> {
+    let font = fonts::named(settings.editor_font.as_deref(), Font::MONOSPACE);
+    let mut parts: Vec<Element<'a, Message>> = vec![header(c, templates, files)];
     if c.discard_warned {
         parts.push(
             text("Press Esc again to discard this entry, or keep typing.")
@@ -292,7 +336,7 @@ mod tests {
             .unwrap()
             .and_hms_opt(9, 0, 0)
             .unwrap();
-        let mut c = CaptureEditor::new(&t, 0, now);
+        let mut c = CaptureEditor::new(&t, 0, now, None);
         let start = c.entry();
         c.edit(Group::Single, |ct| {
             ct.perform(Action::Edit(Edit::Insert('x')));
