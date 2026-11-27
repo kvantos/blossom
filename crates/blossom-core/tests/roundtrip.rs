@@ -1,6 +1,6 @@
 //! Founding rule 2: parsing is lossless, `parse(x).to_org() == x` byte for byte.
 
-// Test helpers may unwrap (docs/PLAN.md section 2).
+// Test helpers may unwrap (docs/specs/00-foundations.md, quality rules).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;

@@ -1,1 +1,1 @@
-Follow docs/PLAN.md; update its checkboxes as you go. Ask the user before committing, installing toolchains or system packages, or changing any decision in section 0 of the plan.
+Blossom is built spec first: read docs/specs/README.md, work from the spec for the feature at hand, change the spec before the code when plans change, and tick its tasks as you go. Ask the user before committing, installing toolchains or system packages, adding dependencies, or changing any decision in docs/specs/00-foundations.md.

@@ -2,7 +2,7 @@
 //! of ranges, `Org::replace_range` must give the same text as a naive string
 //! splice, and the same syntax tree as parsing that text from scratch.
 
-// Test helpers may unwrap (docs/PLAN.md section 2).
+// Test helpers may unwrap (docs/specs/00-foundations.md, quality rules).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;

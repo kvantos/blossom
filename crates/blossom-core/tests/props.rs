@@ -1,7 +1,7 @@
 //! Property tests over generated org documents: lossless round-trip, and
 //! `replace_range` agreeing with a naive splice plus fresh parse.
 
-// Test helpers may unwrap (docs/PLAN.md section 2).
+// Test helpers may unwrap (docs/specs/00-foundations.md, quality rules).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;

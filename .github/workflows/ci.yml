@@ -1,4 +1,4 @@
-# The quality gates from docs/PLAN.md section 2, on Linux and macOS.
+# The quality gates from docs/specs/00-foundations.md, quality rules, on Linux and macOS.
 name: CI
 
 on:
