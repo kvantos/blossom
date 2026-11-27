@@ -167,16 +167,7 @@ pub struct OpenFile {
     pub pictures: crate::read::Pictures,
 }
 
-/// The metadata panel's text fields.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Inputs {
-    /// Tags, space-separated.
-    pub tags: String,
-    /// SCHEDULED.
-    pub scheduled: String,
-    /// DEADLINE.
-    pub deadline: String,
-}
+pub use crate::meta::Inputs;
 
 impl OpenFile {
     /// A file whose content is still loading.
@@ -374,19 +365,7 @@ impl OpenFile {
             (Selected::Heading(i), Some(doc)) => doc.heading(i),
             _ => None,
         };
-        self.inputs = h.map_or_else(Inputs::default, |h| Inputs {
-            tags: h.tags.join(" "),
-            scheduled: h
-                .planning
-                .scheduled
-                .as_ref()
-                .map_or_else(String::new, blossom_core::Timestamp::format),
-            deadline: h
-                .planning
-                .deadline
-                .as_ref()
-                .map_or_else(String::new, blossom_core::Timestamp::format),
-        });
+        self.inputs = Inputs::of(h);
     }
 
     /// Where the read view's byte offsets start in the document.

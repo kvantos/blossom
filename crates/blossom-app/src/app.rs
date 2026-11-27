@@ -49,9 +49,11 @@ use crate::draw::{self, DiagramEditor};
 use crate::editor::{self, Command};
 use crate::file::{DiskCopy, DiskState, Group, OpenFile, SectionEditor, Selected};
 use crate::fonts;
+use crate::icons;
 use crate::keys::{self, AppKey};
 use crate::log::{self, Log};
 use crate::meaning;
+use crate::meta;
 use crate::newfile::{self, NewFile, NewFileMsg};
 use crate::outline;
 use crate::panels::{self, RefilePicker};
@@ -182,6 +184,8 @@ pub struct App {
     log_resize: Option<(Option<f32>, f32)>,
     /// The sidebar shows every file, past what fits (S18 R3).
     files_expanded: bool,
+    /// The notes folder's tags, most used first (S14 R11).
+    tags: Arc<Vec<(String, usize)>>,
 }
 
 /// A save whose result closes its panel.
@@ -257,8 +261,12 @@ pub enum Message {
     Input(Field, String),
     /// Metadata panel: apply a text field.
     Apply(Field),
-    /// Metadata panel: clear a date.
-    ClearDate(PlanningKind),
+    /// Metadata panel: remove a tag chip (S14 R10).
+    TagRemove(String),
+    /// Metadata panel: take a suggested tag (S14 R11).
+    TagPick(String),
+    /// Metadata panel: the date picker (S14 R7).
+    Picker(meta::PickerMsg),
     /// Conflict: overwrite the disk version with the unsaved edits.
     KeepMine,
     /// Conflict: drop the unsaved edits (they stay in undo).
@@ -297,6 +305,8 @@ pub enum Message {
     Agenda(agenda::AgendaMsg),
     /// A formatting button over the editor.
     Format(crate::format::Format),
+    /// The level picker over the editor (S14 R4).
+    HeadingLevel(crate::format::Level),
     /// Show the search screen.
     ShowSearch,
     /// The search field changed.
@@ -462,6 +472,7 @@ impl App {
             drag: None,
             log_resize: None,
             files_expanded: false,
+            tags: Arc::new(Vec::new()),
         };
         if !problems.is_empty() {
             app.say(config_problem(&problems.join("; ")));
@@ -1096,17 +1107,14 @@ impl App {
                 let p = (p != NONE).then_some(p);
                 self.edit_heading(|d, i| d.set_priority(i, p.as_deref()));
             }
-            Message::Input(field, value) => {
-                if let Some(f) = &mut self.file {
-                    *match field {
-                        Field::Tags => &mut f.inputs.tags,
-                        Field::Scheduled => &mut f.inputs.scheduled,
-                        Field::Deadline => &mut f.inputs.deadline,
-                    } = value;
-                }
-            }
+            Message::Input(field, value) => self.meta_input(field, value),
             Message::Apply(field) => self.apply_field(field),
-            Message::ClearDate(kind) => self.set_date(kind, None),
+            Message::TagRemove(tag) => self.remove_tag(&tag),
+            Message::TagPick(tag) => {
+                self.add_tags(vec![tag], String::new());
+                return iced::widget::operation::focus(meta::TAG_INPUT);
+            }
+            Message::Picker(m) => self.on_picker(m),
             Message::KeepMine => self.keep_mine(),
             Message::UseDisk => self.use_disk(),
             Message::Key(event) => return self.on_key(&event),
@@ -1136,6 +1144,7 @@ impl App {
             }
             Message::Agenda(m) => return self.on_agenda(&m),
             Message::Format(f) => return self.format(f),
+            Message::HeadingLevel(l) => return self.heading_level(l),
             Message::ShowSearch => {
                 self.view = View::Search;
                 self.send_search();
@@ -1490,6 +1499,7 @@ impl App {
                 self.worker = Some(handle);
             }
             Event::Opened(root) => self.on_opened(root),
+            Event::Tags(tags) => self.tags = tags,
             Event::Files(files) => {
                 self.files = files;
                 if std::mem::take(&mut self.choose_start)
@@ -2202,7 +2212,50 @@ impl App {
     }
 
     /// Applies `edit` to the selected heading, keeping its editor in step.
+    /// Runs a metadata edit on the heading the panel shows: capture's
+    /// entry while capturing (S14 R5), else the open file's selected one.
     fn edit_heading(&mut self, edit: impl FnOnce(&mut Document, usize) -> Result<(), EditError>) {
+        if self.capture.is_some() {
+            self.edit_capture_heading(edit);
+        } else {
+            self.edit_file_heading(edit);
+        }
+    }
+
+    /// The first heading of capture's entry, edited and written back
+    /// into the entry as one undo step.
+    fn edit_capture_heading(
+        &mut self,
+        edit: impl FnOnce(&mut Document, usize) -> Result<(), EditError>,
+    ) {
+        let keywords = self.template.keywords.clone();
+        let Some(c) = &mut self.capture else { return };
+        let entry = c.entry();
+        let mut d = Document::parse(entry.clone(), keywords);
+        if d.heading(0).is_none() {
+            self.say("Start the entry with a heading (a line beginning with *) to set these");
+            return;
+        }
+        if let Err(e) = edit(&mut d, 0) {
+            self.say(e.to_string());
+            return;
+        }
+        let text = d.text().to_string();
+        if text != entry {
+            c.edit(Group::Single, |content| {
+                let cursor = content.cursor();
+                *content = text_editor::Content::with_text(&text);
+                content.move_to(clamp_cursor(content, cursor));
+                true
+            });
+        }
+        c.inputs = meta::Inputs::of(d.heading(0));
+    }
+
+    fn edit_file_heading(
+        &mut self,
+        edit: impl FnOnce(&mut Document, usize) -> Result<(), EditError>,
+    ) {
         let Some(f) = &mut self.file else { return };
         let (Selected::Heading(i), Some(doc)) = (f.selected, &f.doc) else {
             return;
@@ -2227,23 +2280,29 @@ impl App {
     }
 
     fn apply_field(&mut self, field: Field) {
-        let Some(f) = &self.file else { return };
+        let Some(inputs) = self.meta_inputs_ref().cloned() else {
+            return;
+        };
         match field {
             Field::Tags => {
-                let tags: Vec<String> = f
-                    .inputs
-                    .tags
-                    .split(|c: char| c.is_whitespace() || c == ':' || c == ',')
-                    .filter(|t| !t.is_empty())
-                    .map(String::from)
-                    .collect();
-                self.edit_heading(|d, i| d.set_tags(i, &tags));
+                // The highlighted suggestion, else what was typed.
+                let draft = inputs.tag_draft.trim().to_string();
+                let pick = inputs.tag_pick.and_then(|n| {
+                    let have = self.meta_heading().map_or_else(Vec::new, |h| h.tags);
+                    meta::suggestions(&self.tags, &draft, &have).get(n).cloned()
+                });
+                let tags: Vec<String> = match pick {
+                    Some(t) => vec![t],
+                    None => meta::type_tags(&format!("{draft},"))
+                        .map_or_else(|()| Vec::new(), |(done, _)| done),
+                };
+                self.add_tags(tags, String::new());
             }
             Field::Scheduled | Field::Deadline => {
                 let (kind, input) = if field == Field::Scheduled {
-                    (PlanningKind::Scheduled, &f.inputs.scheduled)
+                    (PlanningKind::Scheduled, &inputs.scheduled)
                 } else {
-                    (PlanningKind::Deadline, &f.inputs.deadline)
+                    (PlanningKind::Deadline, &inputs.deadline)
                 };
                 match parse_when(input, self.today) {
                     Ok(ts) => self.set_date(kind, ts.as_ref()),
@@ -2256,6 +2315,196 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The panel's fields: capture's while capturing, else the open file's.
+    fn meta_inputs(&mut self) -> Option<&mut meta::Inputs> {
+        match &mut self.capture {
+            Some(c) => Some(&mut c.inputs),
+            None => self.file.as_mut().map(|f| &mut f.inputs),
+        }
+    }
+
+    fn meta_inputs_ref(&self) -> Option<&meta::Inputs> {
+        match &self.capture {
+            Some(c) => Some(&c.inputs),
+            None => self.file.as_ref().map(|f| &f.inputs),
+        }
+    }
+
+    /// The heading the panel shows: capture's first, else the selected one.
+    fn meta_heading(&self) -> Option<Heading> {
+        if let Some(c) = &self.capture {
+            let d = Document::parse(c.entry(), self.template.keywords.clone());
+            return d.heading(0).cloned();
+        }
+        let f = self.file.as_ref()?;
+        let Selected::Heading(i) = f.selected else {
+            return None;
+        };
+        f.doc.as_ref()?.heading(i).cloned()
+    }
+
+    /// Typing in a panel field. In the tag field a separator turns what
+    /// was typed into chips, and characters org can't hold are refused
+    /// with a hint (S14 R10, R12).
+    fn meta_input(&mut self, field: Field, value: String) {
+        let Some(inputs) = self.meta_inputs() else {
+            return;
+        };
+        match field {
+            Field::Scheduled => inputs.scheduled = value,
+            Field::Deadline => inputs.deadline = value,
+            Field::Tags => match meta::type_tags(&value) {
+                Err(()) => {
+                    inputs.tag_hint = Some(
+                        "Tags can have letters, digits and _ @ # %; a space or comma ends one",
+                    );
+                }
+                Ok((done, rest)) => {
+                    inputs.tag_hint = None;
+                    inputs.tag_pick = None;
+                    let rest_kept = rest.clone();
+                    inputs.tag_draft = rest;
+                    if !done.is_empty() {
+                        self.add_tags(done, rest_kept);
+                    }
+                }
+            },
+        }
+    }
+
+    /// Takes `tag` off the heading (a chip's ×).
+    fn remove_tag(&mut self, tag: &str) {
+        self.edit_heading(|d, i| {
+            let tags: Vec<String> = d.heading(i).map_or_else(Vec::new, |h| {
+                h.tags.iter().filter(|t| *t != tag).cloned().collect()
+            });
+            d.set_tags(i, &tags)
+        });
+    }
+
+    /// Adds `tags` the heading doesn't have yet; `draft` stays in the
+    /// field (what was typed after a separator).
+    fn add_tags(&mut self, tags: Vec<String>, draft: String) {
+        if !tags.is_empty() {
+            self.edit_heading(|d, i| {
+                let mut all = d.heading(i).map_or_else(Vec::new, |h| h.tags.clone());
+                for t in tags {
+                    if !all.iter().any(|a| a.eq_ignore_ascii_case(&t)) {
+                        all.push(t);
+                    }
+                }
+                d.set_tags(i, &all)
+            });
+        }
+        if let Some(inputs) = self.meta_inputs() {
+            inputs.tag_pick = None;
+            inputs.tag_draft = draft;
+        }
+    }
+
+    /// The date picker (S14 R7–R9).
+    fn on_picker(&mut self, m: meta::PickerMsg) {
+        use meta::PickerMsg;
+        let today = self.today;
+        let heading = self.meta_heading();
+        let current = |field: Field| {
+            heading.as_ref().and_then(|h| match field {
+                Field::Deadline => h.planning.deadline.clone(),
+                _ => h.planning.scheduled.clone(),
+            })
+        };
+        let Some(inputs) = self.meta_inputs() else {
+            return;
+        };
+        match m {
+            PickerMsg::Toggle(field) => {
+                inputs.picker = match &inputs.picker {
+                    Some(p) if p.field == field => None,
+                    _ => Some(meta::DatePicker::open(
+                        field,
+                        current(field).as_ref(),
+                        today,
+                    )),
+                };
+            }
+            PickerMsg::Month(n) => {
+                if let Some(p) = &mut inputs.picker {
+                    p.step_months(n);
+                }
+            }
+            PickerMsg::Time(s) => {
+                if let Some(p) = &mut inputs.picker {
+                    p.time = s;
+                }
+            }
+            PickerMsg::Close => inputs.picker = None,
+            PickerMsg::Day(day) => {
+                let Some(p) = inputs.picker.take() else {
+                    return;
+                };
+                let ts = p.stamp(day, current(p.field).as_ref());
+                self.set_date(planning_kind(p.field), Some(&ts));
+            }
+            PickerMsg::NoDate => {
+                let Some(p) = inputs.picker.take() else {
+                    return;
+                };
+                self.set_date(planning_kind(p.field), None);
+            }
+        }
+    }
+
+    /// Keys for the open date picker or the tag suggestions; whether the
+    /// key was theirs (S14 R9, R11).
+    fn meta_key(&mut self, key: &Key) -> bool {
+        use keyboard::key::Named;
+        let Key::Named(named) = key else { return false };
+        let tags = self.tags.clone();
+        let have = self.meta_heading().map_or_else(Vec::new, |h| h.tags);
+        let Some(inputs) = self.meta_inputs() else {
+            return false;
+        };
+        if let Some(p) = &mut inputs.picker {
+            match named {
+                Named::ArrowLeft => p.step_days(-1),
+                Named::ArrowRight => p.step_days(1),
+                Named::ArrowUp => p.step_days(-7),
+                Named::ArrowDown => p.step_days(7),
+                Named::PageUp => p.step_months(-1),
+                Named::PageDown => p.step_months(1),
+                Named::Escape => inputs.picker = None,
+                Named::Enter => {
+                    let day = p.day;
+                    self.on_picker(meta::PickerMsg::Day(day));
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        let found = meta::suggestions(&tags, &inputs.tag_draft, &have).len();
+        if found == 0 {
+            return false;
+        }
+        match named {
+            Named::ArrowDown => {
+                inputs.tag_pick = Some(inputs.tag_pick.map_or(0, |n| (n + 1) % found));
+            }
+            Named::ArrowUp => {
+                inputs.tag_pick = Some(
+                    inputs
+                        .tag_pick
+                        .map_or(found - 1, |n| (n + found - 1) % found),
+                );
+            }
+            Named::Escape => {
+                inputs.tag_draft.clear();
+                inputs.tag_pick = None;
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn set_date(&mut self, kind: PlanningKind, ts: Option<&Timestamp>) {
@@ -2328,6 +2577,16 @@ impl App {
 
     /// A formatting button: changes the open editor's text, then gives the
     /// focus back to it (the click took it).
+    /// The level picker: the cursor's line becomes heading `l` or text.
+    fn heading_level(&mut self, l: crate::format::Level) -> Task<Message> {
+        self.edit_text(Group::Single, |c, _| crate::format::set_level(c, l.0));
+        iced::widget::operation::focus(if self.capture.is_some() {
+            capture_editor::EDITOR
+        } else {
+            EDITOR_ID
+        })
+    }
+
     fn format(&mut self, f: crate::format::Format) -> Task<Message> {
         self.edit_text(Group::Single, |c, _| crate::format::apply(c, f));
         iced::widget::operation::focus(if self.capture.is_some() {
@@ -2454,6 +2713,9 @@ impl App {
         if matches!(key, Key::Named(keyboard::key::Named::Escape))
             && self.drag.take().is_some_and(|d| d.active)
         {
+            return Task::none();
+        }
+        if self.meta_key(key) {
             return Task::none();
         }
         // `~` opens the log; a text field or the editor takes the key
@@ -2586,6 +2848,9 @@ impl App {
         if plan.agenda_menu {
             self.agenda_place.menu = true;
         }
+        if plan.picker {
+            self.on_picker(meta::PickerMsg::Toggle(Field::Scheduled));
+        }
         if plan.log {
             self.say("Opened the notes folder");
             self.say("Couldn't download the model: huggingface.co didn't answer. Check your internet connection, then press Try again.");
@@ -2692,12 +2957,25 @@ impl App {
             if !files.contains(&inbox) {
                 files.insert(0, inbox);
             }
+            // The entry's first heading gets the metadata panel (S14 R5).
+            let entry = Document::parse(c.entry(), self.template.keywords.clone());
+            let panel = entry.heading(0).map(|h| {
+                meta::view(&meta::Panel {
+                    heading: h.clone(),
+                    keywords: keywords.all().map(String::from).collect(),
+                    inputs: &c.inputs,
+                    tags: &self.tags,
+                    week_start: self.settings.agenda.week_start.weekday(),
+                    today: self.today,
+                })
+            });
             self.beside_sidebar(capture_editor::view(
                 c,
                 &self.template.templates,
                 &files,
                 &keywords,
                 &self.settings,
+                panel,
             ))
         } else if self.view == View::Search {
             self.beside_sidebar(
@@ -3276,14 +3554,10 @@ impl App {
             check: Message::ToggleCheckbox,
             image: Message::ImageAction,
         };
-        let edit_button = button(text("Edit").size(13))
-            .on_press(Message::StartEditing)
-            .padding([3, 10])
-            .style(button::primary);
         match (f.selected, heading) {
             (Selected::Heading(i), Some(h)) => {
                 let title = f.titles.get(i).map_or(&[][..], Vec::as_slice);
-                parts.push(heading_toolbar(f, edit_button));
+                parts.push(heading_toolbar(f));
                 parts.push(read::sized(title, ink.size * 8 / 5, ink, Message::Link));
                 parts.push(self.metadata(h, doc));
                 let chips = reader_chips(h, doc, self.today);
@@ -3309,7 +3583,7 @@ impl App {
                     .font(bold())
                     .width(Fill),
                     history_buttons(f),
-                    edit_hint(edit_button)
+                    edit_action()
                 ]
                 .spacing(6)
                 .into(),
@@ -3371,7 +3645,9 @@ impl App {
         if let Some(h) = heading {
             parts.push(self.metadata(h, doc));
         }
-        parts.push(crate::format::toolbar());
+        parts.push(crate::format::toolbar(crate::format::cursor_level(
+            &ed.content,
+        )));
         let ink = self.ink();
         parts.push(
             text_editor(&ed.content)
@@ -3440,72 +3716,14 @@ impl App {
         let Some(f) = &self.file else {
             return space::horizontal().into();
         };
-        let mut keywords: Vec<String> = vec![NONE.to_string()];
-        keywords.extend(doc.keywords().all().map(String::from));
-        let mut priorities: Vec<String> = [NONE, "A", "B", "C"].map(String::from).to_vec();
-        if let Some(p) = h.priority.as_ref().filter(|p| !priorities.contains(p)) {
-            priorities.push(p.clone());
-        }
-        let label = |s: &'a str| text(s).size(12).style(dim);
-        let small = |s: &'a str, value: &'a str, field: Field| {
-            text_input(s, value)
-                .on_input(move |v| Message::Input(field, v))
-                .on_submit(Message::Apply(field))
-                .size(13)
-                .padding([3, 6])
-        };
-        let date = |name: &'a str, value: &'a str, field: Field, kind: PlanningKind| {
-            row![
-                label(name).width(70),
-                small("2026-11-24, today, +3d", value, field).width(Fill),
-                button(text("Set").size(12))
-                    .on_press(Message::Apply(field))
-                    .padding([3, 8])
-                    .style(button::secondary),
-                button(text("×").size(13))
-                    .on_press(Message::ClearDate(kind))
-                    .padding([2, 8])
-                    .style(button::text),
-            ]
-            .spacing(6)
-            .align_y(iced::Center)
-        };
-        column![
-            row![
-                pick_list(
-                    keywords,
-                    Some(h.keyword.clone().unwrap_or_else(|| NONE.to_string())),
-                    Message::SetKeyword
-                )
-                .text_size(13)
-                .padding([3, 8]),
-                pick_list(
-                    priorities,
-                    Some(h.priority.clone().unwrap_or_else(|| NONE.to_string())),
-                    Message::SetPriority
-                )
-                .text_size(13)
-                .padding([3, 8]),
-                label("Tags"),
-                small("work home", &f.inputs.tags, Field::Tags).width(Fill),
-            ]
-            .spacing(8)
-            .align_y(iced::Center),
-            date(
-                "Scheduled",
-                &f.inputs.scheduled,
-                Field::Scheduled,
-                PlanningKind::Scheduled
-            ),
-            date(
-                "Deadline",
-                &f.inputs.deadline,
-                Field::Deadline,
-                PlanningKind::Deadline
-            ),
-        ]
-        .spacing(6)
-        .into()
+        meta::view(&meta::Panel {
+            heading: h.clone(),
+            keywords: doc.keywords().all().map(String::from).collect(),
+            inputs: &f.inputs,
+            tags: &self.tags,
+            week_start: self.settings.agenda.week_start.weekday(),
+            today: self.today,
+        })
     }
 
     fn ink(&self) -> Ink {
@@ -3513,44 +3731,92 @@ impl App {
     }
 }
 
-/// The read view's buttons for a heading.
-fn heading_toolbar<'a>(
-    f: &OpenFile,
-    edit: iced::widget::Button<'a, Message>,
-) -> Element<'a, Message> {
-    let small = |label: &'static str, hint: &'static str, msg: Message| {
-        with_hint(
-            button(text(label).size(13))
-                .on_press(msg)
-                .padding([3, 8])
-                .style(button::text),
-            hint,
-        )
-    };
+/// The read view's buttons for a heading: icons with their names under
+/// them and a hint each (S14 R2, R3).
+fn heading_toolbar<'a>(f: &OpenFile) -> Element<'a, Message> {
     row![
         history_buttons(f),
         space::horizontal().width(Fill),
-        small(
+        icon_action(
+            &icons::DIAGRAM,
             "Diagram…",
-            "Draw a diagram and link it under this heading",
-            Message::NewDiagram
+            "Draw a diagram and link it under this heading".into(),
+            Some(Message::NewDiagram),
         ),
-        small(
+        icon_action(
+            &icons::MOVE,
             "Move to…",
-            "Move this heading and everything under it to another file or under another heading",
-            Message::StartRefile
+            "Move this heading and everything under it to another file or under another heading"
+                .into(),
+            Some(Message::StartRefile),
         ),
-        small(
+        icon_action(
+            &icons::ARCHIVE,
             "Archive",
-            "Move this heading to the archive file (Undo brings it back)",
-            Message::Archive
+            "Move this heading to the archive file (Undo brings it back)".into(),
+            Some(Message::Archive),
         ),
-        edit_hint(edit)
+        edit_action(),
     ]
-    .spacing(6)
+    .spacing(4)
     .align_y(iced::Center)
     .into()
 }
+
+/// A toolbar button: `face` with `label` under it and `hint` on hover, at
+/// least [`ACTION_WIDTH`] wide so it is easy to hit (S14 R2). `primary`
+/// gives the accent colour of the main action; no `msg` disables it.
+pub fn action_button<'a>(
+    face: Element<'a, Message>,
+    label: &'static str,
+    hint: String,
+    msg: Option<Message>,
+    primary: bool,
+) -> Element<'a, Message> {
+    with_hint(
+        button(
+            column![face, text(label).size(11)]
+                .spacing(2)
+                .align_x(iced::Center),
+        )
+        .on_press_maybe(msg)
+        .width(ACTION_WIDTH)
+        .padding([4, 2])
+        .style(if primary {
+            button::primary
+        } else {
+            button::text
+        }),
+        hint,
+    )
+}
+
+/// [`action_button`] with an icon.
+pub fn icon_action<'a>(
+    icon: &iced::widget::svg::Handle,
+    label: &'static str,
+    hint: String,
+    msg: Option<Message>,
+) -> Element<'a, Message> {
+    let face = if msg.is_some() {
+        icons::view(icon, ACTION_ICON, false)
+    } else {
+        icons::dim(icon, ACTION_ICON)
+    };
+    action_button(
+        container(face).center_x(Fill).into(),
+        label,
+        hint,
+        msg,
+        false,
+    )
+}
+
+/// How wide a toolbar button is at least.
+const ACTION_WIDTH: f32 = 60.0;
+
+/// The size of a toolbar button's icon.
+pub const ACTION_ICON: f32 = 20.0;
 
 /// `content` with `hint` shown on hover, in the shared hint style.
 pub fn with_hint<'a>(
@@ -3568,10 +3834,18 @@ pub fn with_hint<'a>(
     .into()
 }
 
-/// The Edit button with its hint.
-fn edit_hint(edit: iced::widget::Button<'_, Message>) -> Element<'_, Message> {
+/// Edit: the main action, in the accent colour (S14 R1).
+fn edit_action<'a>() -> Element<'a, Message> {
     let key = crate::keys::AppKey::Edit.hint();
-    with_hint(edit, format!("Edit this heading's text ({key})"))
+    action_button(
+        container(icons::view(&icons::EDIT, ACTION_ICON, true))
+            .center_x(Fill)
+            .into(),
+        "Edit",
+        format!("Edit this heading's text ({key})"),
+        Some(Message::StartEditing),
+        true,
+    )
 }
 
 /// Undo and Redo, enabled when there is a step.
@@ -3581,28 +3855,19 @@ fn history_buttons(f: &OpenFile) -> Element<'static, Message> {
         crate::keys::AppKey::Undo.hint(),
         crate::keys::AppKey::Redo.hint(),
     );
-    let b = |label: &'static str, hint: String, on: bool, msg: Message| {
-        with_hint(
-            button(text(label).size(13))
-                .on_press_maybe(on.then_some(msg))
-                .padding([3, 8])
-                .style(button::text),
-            hint,
-        )
-    };
     row![
-        b(
+        icon_action(
+            &icons::UNDO,
             "Undo",
             format!("Undo the last change to this file ({undo_key})"),
-            undo,
-            Message::Undo
+            undo.then_some(Message::Undo),
         ),
-        b(
+        icon_action(
+            &icons::REDO,
             "Redo",
             format!("Redo the change you undid ({redo_key})"),
-            redo,
-            Message::Redo
-        )
+            redo.then_some(Message::Redo),
+        ),
     ]
     .spacing(2)
     .into()
@@ -3681,6 +3946,33 @@ fn pick_folder() -> Task<Message> {
         },
         Message::Picked,
     )
+}
+
+/// The planning line a date field sets.
+fn planning_kind(field: Field) -> PlanningKind {
+    match field {
+        Field::Deadline => PlanningKind::Deadline,
+        _ => PlanningKind::Scheduled,
+    }
+}
+
+/// `cursor` moved inside `content` (after its text was replaced).
+fn clamp_cursor(
+    content: &text_editor::Content,
+    cursor: text_editor::Cursor,
+) -> text_editor::Cursor {
+    let clamp = |p: text_editor::Position| {
+        let line = p.line.min(content.line_count().saturating_sub(1));
+        let len = content.line(line).map_or(0, |l| l.text.len());
+        text_editor::Position {
+            line,
+            column: p.column.min(len),
+        }
+    };
+    text_editor::Cursor {
+        position: clamp(cursor.position),
+        selection: cursor.selection.map(clamp),
+    }
 }
 
 /// The colour for messages of `kind` (with the mark, so colour is never
@@ -5258,7 +5550,9 @@ mod tests {
             a.file.as_ref().unwrap().inputs.deadline,
             "<2026-11-24 Tue 09:30>"
         );
-        let _ = a.update(Message::ClearDate(PlanningKind::Deadline));
+        // An empty field clears the date (S14 R8).
+        let _ = a.update(Message::Input(Field::Deadline, String::new()));
+        let _ = a.update(Message::Apply(Field::Deadline));
         let _ = a.update(Message::SetKeyword(NONE.into()));
         assert_eq!(text_of(&a), "* [#A] buy milk  :home:errand:\n");
         let _ = a.update(Message::Input(Field::Scheduled, "next week".into()));
@@ -5268,6 +5562,113 @@ mod tests {
         let _ = a.update(Message::Undo);
         let _ = a.update(Message::Undo);
         assert!(text_of(&a).contains("DEADLINE"));
+    }
+
+    fn key(named: keyboard::key::Named) -> Message {
+        Message::Key(keyboard::Event::KeyPressed {
+            key: Key::Named(named),
+            modified_key: Key::Named(named),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn tags_are_chips_with_suggestions() {
+        // S14 R10–R12.
+        let mut a = loaded("* buy milk\n");
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        a.tags = Arc::new(vec![("errand".into(), 4), ("home".into(), 2)]);
+        // A space ends a tag; the rest stays in the field.
+        let _ = a.update(Message::Input(Field::Tags, "home e".into()));
+        assert_eq!(text_of(&a), "* buy milk  :home:\n");
+        assert_eq!(a.file.as_ref().unwrap().inputs.tag_draft, "e");
+        // ↓ highlights "errand", Enter takes it.
+        let _ = a.update(key(keyboard::key::Named::ArrowDown));
+        assert_eq!(a.file.as_ref().unwrap().inputs.tag_pick, Some(0));
+        let _ = a.view();
+        let _ = a.update(Message::Apply(Field::Tags));
+        assert_eq!(text_of(&a), "* buy milk  :home:errand:\n");
+        assert_eq!(a.file.as_ref().unwrap().inputs.tag_draft, "");
+        // A refused character changes nothing and says why.
+        let _ = a.update(Message::Input(Field::Tags, "a-b".into()));
+        assert!(a.file.as_ref().unwrap().inputs.tag_hint.is_some());
+        assert_eq!(a.file.as_ref().unwrap().inputs.tag_draft, "");
+        // × removes a chip.
+        let _ = a.update(Message::TagRemove("home".into()));
+        assert_eq!(text_of(&a), "* buy milk  :errand:\n");
+    }
+
+    #[test]
+    fn the_date_picker_sets_and_clears_dates() {
+        // S14 R7–R9.
+        use meta::PickerMsg;
+        let mut a = loaded("* call\nSCHEDULED: <2026-11-20 Fri +1w>\n");
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        let _ = a.update(Message::Picker(PickerMsg::Toggle(Field::Scheduled)));
+        let day = |a: &App| {
+            a.file
+                .as_ref()
+                .unwrap()
+                .inputs
+                .picker
+                .as_ref()
+                .map(|p| p.day)
+        };
+        assert_eq!(day(&a), NaiveDate::from_ymd_opt(2026, 11, 20));
+        let _ = a.view();
+        // → and ↓ move by a day and a week; Enter picks; the repeater stays.
+        let _ = a.update(key(keyboard::key::Named::ArrowRight));
+        let _ = a.update(key(keyboard::key::Named::ArrowDown));
+        let _ = a.update(key(keyboard::key::Named::Enter));
+        assert_eq!(text_of(&a), "* call\nSCHEDULED: <2026-11-28 Sat +1w>\n");
+        assert!(day(&a).is_none(), "closed");
+        // A deadline with a time.
+        let _ = a.update(Message::Picker(PickerMsg::Toggle(Field::Deadline)));
+        let _ = a.update(Message::Picker(PickerMsg::Time("17:00".into())));
+        let d = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let _ = a.update(Message::Picker(PickerMsg::Day(d)));
+        assert!(text_of(&a).contains("DEADLINE: <2026-12-01 Tue 17:00>"));
+        // No date clears; Esc closes without a change.
+        let _ = a.update(Message::Picker(PickerMsg::Toggle(Field::Deadline)));
+        let _ = a.update(Message::Picker(PickerMsg::NoDate));
+        assert!(!text_of(&a).contains("DEADLINE"));
+        let _ = a.update(Message::Picker(PickerMsg::Toggle(Field::Scheduled)));
+        let _ = a.update(key(keyboard::key::Named::Escape));
+        assert!(day(&a).is_none());
+        assert!(text_of(&a).contains("<2026-11-28 Sat +1w>"));
+    }
+
+    #[test]
+    fn capture_has_the_metadata_panel() {
+        // S14 R5.
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::OpenCapture);
+        let label = |t: &blossom_vault::config::Template| format!("{} — {}", t.key, t.name);
+        let todo = label(&a.template.templates[1]);
+        let _ = a.update(Message::CaptureTemplate(todo));
+        for c in "pay rent".chars() {
+            let _ = a.update(Message::EditorAction(Action::Edit(Edit::Insert(c))));
+        }
+        let _ = a.update(Message::SetPriority("A".into()));
+        let _ = a.update(Message::Input(Field::Tags, "home ".into()));
+        let _ = a.update(Message::Input(Field::Deadline, "2026-12-01".into()));
+        let _ = a.update(Message::Apply(Field::Deadline));
+        let _ = a.view();
+        let entry = a.capture.as_ref().unwrap().entry();
+        assert_eq!(
+            entry,
+            "* TODO [#A] pay rent  :home:\nDEADLINE: <2026-12-01 Tue>"
+        );
+        // The open file is untouched; one Undo takes back the last change.
+        assert_eq!(text_of(&a), "* one\n");
+        let _ = a.update(Message::EditorCommand(Command::Undo));
+        assert!(!a.capture.as_ref().unwrap().entry().contains("DEADLINE"));
     }
 
     #[test]

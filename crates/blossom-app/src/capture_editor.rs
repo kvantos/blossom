@@ -50,6 +50,8 @@ pub struct CaptureEditor {
     pub now: NaiveDateTime,
     /// Escape was pressed once on a typed-in entry; again discards it.
     pub discard_warned: bool,
+    /// The metadata panel's fields for the entry's heading (S14 R5).
+    pub inputs: crate::meta::Inputs,
     undo: Vec<Step>,
     redo: Vec<Step>,
     last_typing: Option<Instant>,
@@ -74,6 +76,7 @@ impl CaptureEditor {
             edited: false,
             now,
             discard_warned: false,
+            inputs: crate::meta::Inputs::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             last_typing: None,
@@ -260,6 +263,7 @@ pub fn view<'a>(
     files: &[String],
     keywords: &Keywords,
     settings: &Settings,
+    panel: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let font = fonts::named(settings.editor_font.as_deref(), Font::MONOSPACE);
     let mut parts: Vec<Element<'a, Message>> = vec![header(c, templates, files)];
@@ -288,7 +292,10 @@ pub fn view<'a>(
             .into(),
         );
     }
-    parts.push(crate::format::toolbar());
+    parts.extend(panel);
+    parts.push(crate::format::toolbar(crate::format::cursor_level(
+        &c.content,
+    )));
     parts.push(
         text_editor(&c.content)
             .id(EDITOR)

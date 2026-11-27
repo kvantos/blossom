@@ -133,6 +133,17 @@ To move a heading, with everything under it, to another file, drag it from
 the outline onto the file in the sidebar, or use **Move to…** above the note
 to put it in another file or under another heading. Both can be undone.
 
+### Editing a note
+
+Above a note, **Edit** (Ctrl+Shift+E, ⌘E) opens it for writing; hover any
+button for what it does. Status, priority, tags and dates are set from the
+fields above the text, in the editor and in Capture alike: type a tag and
+press Enter or space to add it (Blossom suggests tags you already use; ↓
+and Enter pick one), click a tag's × to remove it, and pick dates from the
+calendar button (arrows move, Enter picks, **No date** clears). The level
+picker in the formatting toolbar turns the line into Heading 1, 2, … or
+plain text.
+
 ### Agenda
 
 **Agenda** in the top bar shows a week (an hour grid), a month, a quarter or

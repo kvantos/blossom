@@ -58,8 +58,49 @@ icon!(
 );
 icon!(CODE, r##"<path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5"/>"##);
 
+// Dates and the read view's actions (S14).
+icon!(
+    CALENDAR,
+    r##"<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>"##
+);
+icon!(
+    UNDO,
+    r##"<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"##
+);
+icon!(
+    REDO,
+    r##"<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>"##
+);
+icon!(
+    DIAGRAM,
+    r##"<rect x="3" y="4" width="7" height="6" rx="1"/><circle cx="17.5" cy="17" r="3.5"/><path d="M6.5 10v4.5a2.5 2.5 0 0 0 2.5 2.5H14"/>"##
+);
+icon!(
+    MOVE,
+    r##"<path d="M3.5 7.5V18a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9A1.5 1.5 0 0 0 19 7.5h-7L10 5H5a1.5 1.5 0 0 0-1.5 1.5z"/><path d="M9 13.5h6M12.5 11l2.5 2.5-2.5 2.5"/>"##
+);
+icon!(
+    ARCHIVE,
+    r##"<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>"##
+);
+icon!(
+    EDIT,
+    r##"<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>"##
+);
+
 /// `handle` at `size` pixels, in the text colour (or the primary button's
 /// text colour when `on_primary`).
+/// `handle` at `size` in the faint text colour, for a disabled button.
+pub fn dim<'a>(handle: &svg::Handle, size: f32) -> Element<'a, Message> {
+    svg(handle.clone())
+        .width(size)
+        .height(size)
+        .style(|theme: &Theme, _| svg::Style {
+            color: Some(theme.palette().text.scale_alpha(0.4)),
+        })
+        .into()
+}
+
 pub fn view<'a>(handle: &svg::Handle, size: f32, on_primary: bool) -> Element<'a, Message> {
     svg(handle.clone())
         .width(size)

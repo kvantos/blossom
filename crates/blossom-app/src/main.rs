@@ -20,6 +20,7 @@ mod icons;
 mod keys;
 mod log;
 mod meaning;
+mod meta;
 mod newfile;
 mod outline;
 mod panels;

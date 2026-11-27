@@ -271,6 +271,8 @@ pub enum Event {
     Done(Arc<Outcome>),
     /// An undo succeeded.
     Restored(String),
+    /// The notes folder's tags and how often each is used, most used first.
+    Tags(Arc<Vec<(String, usize)>>),
     /// A step of long work, for the message log (S12 R7).
     #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // downloads only
     Log(crate::log::Kind, String),
@@ -518,7 +520,7 @@ fn run(inbox: &Receiver<Input>, myself: &Sender<Input>, emit: &mut dyn FnMut(Eve
                 match open_vault(&req, generation, myself) {
                     Ok(o) => {
                         emit(Event::Opened(req.root.clone()));
-                        emit(Event::Files(Arc::new(file_infos(&o))));
+                        emit_files(&o, emit);
                         open = Some(o);
                     }
                     Err(e) => emit(Event::Error(e)),
@@ -562,7 +564,7 @@ fn run(inbox: &Receiver<Input>, myself: &Sender<Input>, emit: &mut dyn FnMut(Eve
                 // Extra notices are harmless: a sync with no changes is cheap.
                 match o.index.sync(&o.vault) {
                     Ok(report) => {
-                        emit(Event::Files(Arc::new(file_infos(o))));
+                        emit_files(o, emit);
                         if report.added.len() + report.updated.len() + report.removed.len() > 0 {
                             emit_live(o, emit);
                         }
@@ -666,7 +668,7 @@ fn write_due(o: &mut Open, now: Instant, emit: &mut dyn FnMut(Event)) {
         // will then find nothing new.
         match o.index.sync(&o.vault) {
             Ok(_) => {
-                emit(Event::Files(Arc::new(file_infos(o))));
+                emit_files(o, emit);
                 emit_live(o, emit);
             }
             Err(e) => emit(Event::Error(e.to_string())),
@@ -974,7 +976,7 @@ fn after_change(o: &mut Open, paths: &[String], loaded: Option<&str>, emit: &mut
     }
     match o.index.sync(&o.vault) {
         Ok(_) => {
-            emit(Event::Files(Arc::new(file_infos(o))));
+            emit_files(o, emit);
             emit_live(o, emit);
         }
         Err(e) => emit(Event::Error(e.to_string())),
@@ -1191,6 +1193,21 @@ fn emit_document(o: &Open, path: &str, emit: &mut dyn FnMut(Event)) {
         }
         Err(e) => emit(Event::Error(format!("{path}: {e}"))),
     }
+}
+
+/// Sends the file list, then the folder's tags with how often each is
+/// used, most used first (for tag suggestions, S14 R11).
+fn emit_files(o: &Open, emit: &mut dyn FnMut(Event)) {
+    emit(Event::Files(Arc::new(file_infos(o))));
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for n in o.index.all().unwrap_or_default() {
+        for t in &n.record.tags {
+            *counts.entry(t.clone()).or_default() += 1;
+        }
+    }
+    let mut tags: Vec<(String, usize)> = counts.into_iter().collect();
+    tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    emit(Event::Tags(Arc::new(tags)));
 }
 
 fn file_infos(o: &Open) -> Vec<FileInfo> {

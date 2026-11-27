@@ -1,6 +1,6 @@
 # S14 Editor: toolbar, metadata in capture, date picker, tag chips
 
-Status: **Agreed** (from inbox, 2026-11-27). R1 and the read view's hints (part of R3) built 2026-11-27. Builds on [S05](05-editor.md) and [S07](07-capture-refile-archive.md).
+Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S05](05-editor.md) and [S07](07-capture-refile-archive.md).
 
 ## Goal
 Editing and capturing look and work the same, the buttons say what they do, and dates and tags are picked instead of typed from memory.
@@ -34,13 +34,18 @@ Editing and capturing look and work the same, the buttons say what they do, and 
 
 ## Tasks
 - [x] Edit as primary (accent colour) → R1
-- [x] Hints on the read view's buttons (Undo, Redo, Diagram…, Move to…, Archive, Edit) and capture's header → R3, part
-- [ ] Icon buttons with labels under them in the read view and formatting toolbar → R2, R3
-- [ ] Heading level picker → R4, R6
-- [ ] Metadata panel in capture → R5
-- [ ] Date picker; remove ×; clear by keyboard and "No date" → R7–R9
-- [ ] Tag chips, suggestions, validation → R10–R12
-- [ ] Tests for the text edits (level change, tag chips → org tags, date pick → timestamp) and screenshots
+- [x] Icon buttons with the name under them (60 px wide, 20 px icons, 11 px labels) and hints: the read view (Undo, Redo, Diagram…, Move to…, Archive, Edit) and the formatting toolbar, which wraps when narrow → R2, R3
+- [x] Heading level picker in the formatting toolbar, section editor and capture (`format::{level_of, relevel, set_level}`) → R4, R6
+- [x] Metadata panel in capture, on the entry's first heading (`App::edit_capture_heading`) → R5
+- [x] Date picker; × buttons gone; empty field + Enter or "No date" clears; keyboard → R7–R9
+- [x] Tag chips with ×, suggestions from the folder's tags (`worker::Event::Tags`), refused characters with a hint → R10–R12
+- [x] Tests: `format::tests::heading_levels`, `meta::tests` (typing tags, suggestions, picker steps and repeaters), app tests (chips and suggestions, date picker, capture's panel, metadata panel). Screenshot hook `BLOSSOM_SCREENSHOT_PICKER=1`.
+
+## As built (2026-11-28)
+- `meta.rs` holds the panel (`Panel`, `Inputs`, `DatePicker`, `PickerMsg`); the read view, the section editor and capture all use it. Its edits go through `App::edit_heading`, which sends them to capture's entry while capture is open, else to the open file's heading.
+- The calendar is its own small grid (week start from the agenda setting), not the agenda's month code, which is built around calendar items. Picking a day keeps the stamp's repeater and warning, and its time unless the time field changes it.
+- Limits from iced's text field, written down rather than worked around: Tab doesn't end a tag (Enter, space, comma or colon do); Backspace in an empty tag field doesn't remove the last chip (use its ×); a date applies on Enter, not when the field loses focus.
+- In capture the date fields are filled when the panel changes the entry; dates typed straight into the entry's text show in the fields after the next panel change.
 
 ## Open questions
 None.

@@ -52,6 +52,23 @@ impl Format {
         Format::Lower,
     ];
 
+    /// The name under the button.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Bold => "Bold",
+            Format::Italic => "Italic",
+            Format::Underline => "Underline",
+            Format::Strike => "Strike",
+            Format::Code => "Code",
+            Format::Link => "Link",
+            Format::List => "List",
+            Format::Checkbox => "Checklist",
+            Format::Upper => "UPPER",
+            Format::Lower => "lower",
+        }
+    }
+
     /// What the button's hint says.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -94,6 +111,91 @@ pub fn apply(content: &mut Content, f: Format) -> bool {
         Format::Lower => case(content, false),
         _ => false,
     }
+}
+
+/// A heading level for the level picker (S14 R4): 0 is plain text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level(pub usize);
+
+impl Level {
+    /// Text, then Heading 1 to 6.
+    pub const ALL: [Level; 7] = [
+        Level(0),
+        Level(1),
+        Level(2),
+        Level(3),
+        Level(4),
+        Level(5),
+        Level(6),
+    ];
+}
+
+impl std::fmt::Display for Level {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            0 => f.write_str("Text"),
+            n => write!(f, "Heading {n}"),
+        }
+    }
+}
+
+/// The level of `line`: its number of leading stars when they make a
+/// heading (`** Groceries` is 2), else 0.
+#[must_use]
+pub fn level_of(line: &str) -> usize {
+    let stars = line.len() - line.trim_start_matches('*').len();
+    let rest = &line[stars..];
+    if stars > 0 && (rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        stars
+    } else {
+        0
+    }
+}
+
+/// `line` at `level`: `** Groceries` at 1 is `* Groceries`, at 0 the
+/// plain line `Groceries`; a plain line gets stars in front.
+#[must_use]
+pub fn relevel(line: &str, level: usize) -> String {
+    let now = level_of(line);
+    let text = if now > 0 {
+        line[now..].trim_start_matches([' ', '\t'])
+    } else {
+        line
+    };
+    if level == 0 {
+        text.to_string()
+    } else {
+        format!("{} {text}", "*".repeat(level))
+    }
+}
+
+/// The level of the line the cursor is on.
+#[must_use]
+pub fn cursor_level(content: &Content) -> usize {
+    let line = content.cursor().position.line;
+    content.line(line).map_or(0, |l| level_of(&l.text))
+}
+
+/// Puts the cursor's line at `level`; whether the text changed. The cursor
+/// ends at the line's end.
+pub fn set_level(content: &mut Content, level: usize) -> bool {
+    let line = content.cursor().position.line;
+    let Some(old) = content.line(line).map(|l| l.text.into_owned()) else {
+        return false;
+    };
+    let new = relevel(&old, level);
+    if new == old {
+        return false;
+    }
+    content.move_to(Cursor {
+        position: Position {
+            line,
+            column: old.len(),
+        },
+        selection: Some(Position { line, column: 0 }),
+    });
+    paste(content, &new);
+    true
 }
 
 /// The selection's start and end, in order.
@@ -316,16 +418,17 @@ fn case(content: &mut Content, upper: bool) -> bool {
     true
 }
 
-/// The toolbar above the editor; each button sends `Message::Format`.
-pub fn toolbar<'a>() -> iced::Element<'a, crate::app::Message> {
-    use iced::widget::{button, container, row, text, tooltip};
+/// The toolbar above the editor; each button sends `Message::Format`, the
+/// level picker `Message::HeadingLevel` (`level` is the cursor line's).
+pub fn toolbar<'a>(level: usize) -> iced::Element<'a, crate::app::Message> {
+    use iced::widget::{container, row, text, tooltip};
     use iced::{Font, font};
 
     use crate::app::Message;
     use crate::icons;
 
     let letter = |s: &'static str, font: Font| -> iced::Element<'a, Message> {
-        text(s).size(14).font(font).width(18).center().into()
+        text(s).size(16).font(font).center().into()
     };
     let bold = Font {
         weight: font::Weight::Bold,
@@ -341,27 +444,43 @@ pub fn toolbar<'a>() -> iced::Element<'a, crate::app::Message> {
             Format::Italic => letter("I", italic),
             Format::Underline => letter("U", Font::DEFAULT),
             Format::Strike => letter("S", Font::DEFAULT),
-            Format::Code => icons::view(&icons::CODE, 16.0, false),
-            Format::Link => icons::view(&icons::LINK, 16.0, false),
-            Format::List => icons::view(&icons::LIST, 16.0, false),
-            Format::Checkbox => icons::view(&icons::CHECKBOX, 16.0, false),
+            Format::Code => icons::view(&icons::CODE, crate::app::ACTION_ICON, false),
+            Format::Link => icons::view(&icons::LINK, crate::app::ACTION_ICON, false),
+            Format::List => icons::view(&icons::LIST, crate::app::ACTION_ICON, false),
+            Format::Checkbox => icons::view(&icons::CHECKBOX, crate::app::ACTION_ICON, false),
             Format::Upper => letter("AB", Font::DEFAULT),
             Format::Lower => letter("ab", Font::DEFAULT),
         };
-        tooltip(
-            button(container(face).center_y(18))
-                .on_press(Message::Format(f))
-                .padding([2, 6])
-                .style(button::text),
-            container(text(f.name()).size(12))
-                .padding([3, 8])
-                .style(crate::style::modal),
-            tooltip::Position::Bottom,
+        crate::app::action_button(
+            container(face)
+                .center_x(iced::Fill)
+                .center_y(crate::app::ACTION_ICON)
+                .into(),
+            f.label(),
+            f.name().to_string(),
+            Some(Message::Format(f)),
+            false,
         )
-        .delay(std::time::Duration::from_millis(500))
-        .into()
     });
-    row(buttons).spacing(2).align_y(iced::Center).into()
+    let picker = tooltip(
+        iced::widget::pick_list(Level::ALL, Some(Level(level)), Message::HeadingLevel)
+            .text_size(13)
+            .padding([2, 6]),
+        container(
+            text("The line's heading level: Heading 1 is *, Heading 2 is **; Text is a plain line")
+                .size(12),
+        )
+        .padding([3, 8])
+        .style(crate::style::modal),
+        tooltip::Position::Bottom,
+    )
+    .delay(std::time::Duration::from_millis(500));
+    row![picker]
+        .extend(buttons)
+        .spacing(2)
+        .align_y(iced::Center)
+        .wrap()
+        .into()
 }
 
 #[cfg(test)]
@@ -406,6 +525,31 @@ mod tests {
         apply(&mut c, Format::Bold);
         c.perform(Action::Edit(Edit::Insert('x')));
         assert_eq!(c.text(), "a*x*b");
+    }
+
+    #[test]
+    fn heading_levels() {
+        // S14 R4.
+        assert_eq!(level_of("** Groceries"), 2);
+        assert_eq!(level_of("*bold* text"), 0);
+        assert_eq!(level_of("Groceries"), 0);
+        assert_eq!(level_of("*"), 1);
+        assert_eq!(relevel("** Groceries", 1), "* Groceries");
+        assert_eq!(relevel("** Groceries", 0), "Groceries");
+        assert_eq!(relevel("Groceries", 3), "*** Groceries");
+        assert_eq!(relevel("*bold* text", 1), "* *bold* text");
+        assert_eq!(relevel("* TODO Buy :x:", 2), "** TODO Buy :x:");
+        let mut c = Content::with_text("intro\n** Groceries\nmilk");
+        c.move_to(Cursor {
+            position: Position { line: 1, column: 4 },
+            selection: None,
+        });
+        assert_eq!(cursor_level(&c), 2);
+        assert!(set_level(&mut c, 1));
+        assert_eq!(c.text(), "intro\n* Groceries\nmilk");
+        assert!(!set_level(&mut c, 1), "no change");
+        assert!(set_level(&mut c, 0));
+        assert_eq!(c.text(), "intro\nGroceries\nmilk");
     }
 
     #[test]
