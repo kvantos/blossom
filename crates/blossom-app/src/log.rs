@@ -328,6 +328,7 @@ mod tests {
             path: "a.org".into(),
             before: None,
             after: String::new(),
+            removed: false,
         }
     }
 

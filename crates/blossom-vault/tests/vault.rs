@@ -502,3 +502,72 @@ fn attachments_are_stored_beside_the_file() {
         ]
     );
 }
+
+#[test]
+fn files_rename_and_come_back() {
+    // S19 R3: rename, with a count of links that still use the old name,
+    // and undo; a clash in any letter case is refused.
+    use blossom_vault::ops::OpError;
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    put(r, "work.org", "* one\n");
+    put(
+        r,
+        "notes.org",
+        "see [[file:work.org][work]] and [[file:./work.org]]\n",
+    );
+    put(r, "Other.org", "");
+    let v = vault(r);
+    let out = v.rename_file("work.org", "projects/job.org").unwrap();
+    assert_eq!(
+        out.message,
+        "Renamed work.org to projects/job.org. 2 links to it in other notes still say work.org"
+    );
+    assert!(!r.join("work.org").exists());
+    assert_eq!(
+        fs::read_to_string(r.join("projects/job.org")).unwrap(),
+        "* one\n"
+    );
+    v.restore(&out.changes).unwrap();
+    assert_eq!(fs::read_to_string(r.join("work.org")).unwrap(), "* one\n");
+    assert!(!r.join("projects/job.org").exists());
+    // A name taken in another letter case.
+    let e = v.rename_file("work.org", "other.org").unwrap_err();
+    assert!(e.to_string().contains("exists already"), "{e}");
+    assert!(r.join("work.org").exists());
+    // Undo refuses when the old name was taken again meanwhile.
+    let out = v.rename_file("work.org", "job.org").unwrap();
+    put(r, "work.org", "new\n");
+    assert!(matches!(v.restore(&out.changes), Err(OpError::Changed(p)) if p == "work.org"));
+}
+
+#[test]
+fn a_removed_file_is_written_back_by_undo() {
+    // S19 R4: what trash_file returns (the trash itself isn't touched in
+    // tests; see the ignored test below).
+    use blossom_vault::ops::Change;
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    let v = vault(r);
+    let gone = [Change {
+        path: "old.org".into(),
+        before: Some("* kept\n".into()),
+        after: String::new(),
+        removed: true,
+    }];
+    v.restore(&gone).unwrap();
+    assert_eq!(fs::read_to_string(r.join("old.org")).unwrap(), "* kept\n");
+}
+
+#[test]
+#[ignore = "moves a file into the real trash"]
+fn trash_file_uses_the_system_trash() {
+    let dir = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+    let r = dir.path();
+    put(r, "bin.org", "* x\n");
+    let v = vault(r);
+    let out = v.trash_file("bin.org").unwrap();
+    assert!(!r.join("bin.org").exists());
+    v.restore(&out.changes).unwrap();
+    assert_eq!(fs::read_to_string(r.join("bin.org")).unwrap(), "* x\n");
+}

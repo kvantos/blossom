@@ -19,6 +19,8 @@ pub enum Pointer {
     Pressed,
     /// The left button went up.
     Released,
+    /// The right button went down (a menu, S19).
+    RightPressed,
     /// The pointer moved (sent only while a drag is armed).
     Moved(Point),
 }

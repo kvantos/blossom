@@ -8,7 +8,7 @@
 //! touching the wrong heading. When two files change, the destination is
 //! written first: a failure in between leaves a copy, never a loss.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io;
 
 use blossom_core::archive::stamp_subtree;
@@ -25,8 +25,11 @@ pub struct Change {
     pub path: String,
     /// The text before; `None` when the operation created the file.
     pub before: Option<String>,
-    /// The text written.
+    /// The text written (empty when `removed`).
     pub after: String,
+    /// The operation removed the file (renamed it away or moved it to the
+    /// trash); undoing writes `before` back.
+    pub removed: bool,
 }
 
 /// What an operation did.
@@ -178,6 +181,7 @@ impl Vault {
                 path: f.path,
                 before: f.before,
                 after: f.doc.text().to_string(),
+                removed: false,
             });
         }
         Ok(changes)
@@ -234,12 +238,139 @@ impl Vault {
                 path: file.to_string(),
                 before: None,
                 after: text.to_string(),
+                removed: false,
             }],
             path: file.to_string(),
             heading: None,
             line: 1,
             message: format!("Created {file}"),
         })
+    }
+
+    /// Renames or moves `from` to `to` (both vault-relative; `to` from
+    /// [`new_file_path`]). The new file is written before the old one is
+    /// removed, so a failure in between leaves two copies, never none.
+    /// Links to the file in other notes are left alone; the message counts
+    /// them (spec S19 R3).
+    ///
+    /// # Errors
+    ///
+    /// `to` exists in any letter case ([`OpError::Nothing`]), or a read or
+    /// write fails.
+    pub fn rename_file(&self, from: &str, to: &str) -> Result<Outcome, OpError> {
+        if from == to {
+            return Err(OpError::Nothing(format!("{from} already has that name")));
+        }
+        let listing = self.list()?;
+        if listing
+            .files
+            .iter()
+            .any(|f| f.path != from && f.path.eq_ignore_ascii_case(to))
+            || (self.revision(to)?.is_some() && !self.same_file(from, to))
+        {
+            return Err(OpError::Nothing(format!("{to} exists already")));
+        }
+        let (text, rev) = self.read(from)?;
+        // A rename that only changes letter case, on a file system that
+        // ignores case, is one file: let the system rename it.
+        if self.same_file(from, to) {
+            let full_from = self.full_path(from)?;
+            let full_to = self.full_path(to)?;
+            std::fs::rename(&full_from, &full_to)?;
+            self.lock_cache().remove(from);
+        } else {
+            self.write(to, &text, None).map_err(|e| match e {
+                WriteError::Stale { .. } => OpError::Nothing(format!("{to} exists already")),
+                e => OpError::Write(e),
+            })?;
+            if self.revision(from)? != Some(rev) {
+                return Err(OpError::Changed(from.to_string()));
+            }
+            std::fs::remove_file(self.full_path(from)?)?;
+            self.lock_cache().remove(from);
+        }
+        let links = self.links_to(&listing, from);
+        let mut message = format!("Renamed {from} to {to}");
+        if links > 0 {
+            let s = if links == 1 { "link" } else { "links" };
+            let say = if links == 1 { "says" } else { "say" };
+            let _ = write!(
+                message,
+                ". {links} {s} to it in other notes still {say} {from}"
+            );
+        }
+        Ok(Outcome {
+            changes: vec![
+                Change {
+                    path: to.to_string(),
+                    before: None,
+                    after: text.clone(),
+                    removed: false,
+                },
+                Change {
+                    path: from.to_string(),
+                    before: Some(text),
+                    after: String::new(),
+                    removed: true,
+                },
+            ],
+            path: to.to_string(),
+            heading: None,
+            line: 1,
+            message,
+        })
+    }
+
+    /// Moves `file` to the system trash (spec S19 R4). Undo writes its
+    /// text back; the copy in the trash stays there.
+    ///
+    /// # Errors
+    ///
+    /// The file can't be read, or there is no trash to move it to (then
+    /// nothing is deleted).
+    pub fn trash_file(&self, file: &str) -> Result<Outcome, OpError> {
+        let (text, _) = self.read(file)?;
+        let full = self.full_path(file)?;
+        trash::delete(&full).map_err(|e| {
+            OpError::Nothing(format!(
+                "Couldn't move {file} to the trash ({e}); nothing was deleted"
+            ))
+        })?;
+        self.lock_cache().remove(file);
+        Ok(Outcome {
+            changes: vec![Change {
+                path: file.to_string(),
+                before: Some(text),
+                after: String::new(),
+                removed: true,
+            }],
+            path: file.to_string(),
+            heading: None,
+            line: 1,
+            message: format!("Moved {file} to the trash"),
+        })
+    }
+
+    /// How many `[[file:…]]` links in the other notes name `target`'s file
+    /// name (a rough count: the folder part isn't resolved).
+    fn links_to(&self, listing: &crate::Listing, target: &str) -> usize {
+        let name = target.rsplit('/').next().unwrap_or(target);
+        listing
+            .files
+            .iter()
+            .filter(|f| f.path != target)
+            .filter_map(|f| self.read(&f.path).ok())
+            .map(|(text, _)| {
+                text.match_indices("[[file:")
+                    .filter(|(i, _)| {
+                        text[*i..]
+                            .split(']')
+                            .next()
+                            .is_some_and(|link| link.ends_with(name))
+                    })
+                    .count()
+            })
+            .sum()
     }
 
     /// Completes an agenda entry: see [`Complete`].
@@ -439,6 +570,13 @@ impl Vault {
     pub fn restore(&self, changes: &[Change]) -> Result<(), OpError> {
         let mut checked = Vec::new();
         for c in changes {
+            if c.removed {
+                // Gone since the operation, or nothing to give back.
+                if self.revision(&c.path)?.is_some() {
+                    return Err(OpError::Changed(c.path.clone()));
+                }
+                continue;
+            }
             let (text, rev) = self
                 .read(&c.path)
                 .map_err(|_| OpError::Changed(c.path.clone()))?;
@@ -446,6 +584,13 @@ impl Vault {
                 return Err(OpError::Changed(c.path.clone()));
             }
             checked.push((c, rev));
+        }
+        // Files the operation removed come back first, so a failure later
+        // leaves a copy, never a loss.
+        for c in changes.iter().filter(|c| c.removed) {
+            if let Some(before) = &c.before {
+                self.write(&c.path, before, None)?;
+            }
         }
         for (c, rev) in checked.into_iter().rev() {
             if let Some(before) = &c.before {

@@ -35,7 +35,7 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S16](16-search-results-and-models.md) | Search by meaning: relevance, results view, more models | Agreed | inbox 2026-11-27 |
 | [S17](17-ux-review.md) | UX review: screenshots, scripted walkthroughs, guidelines | Agreed | inbox 2026-11-27 |
 | [S18](18-sidebar-file-list.md) | Sidebar file list: sorting, Show more | Done | user 2026-11-27 |
-| [S19](19-context-menus.md) | Right-click menus on headings and files | Agreed | user 2026-11-27 |
+| [S19](19-context-menus.md) | Right-click menus on headings and files | Done | user 2026-11-27 |
 
 ## Suggested order for the drafts
 S13 first (a new item going to the wrong file is a bug; done apart from R10), then S12 (the other specs report through it), S14, S15, S16, and S17 alongside them (its scripted walkthroughs also test the others).

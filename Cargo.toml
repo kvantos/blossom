@@ -45,6 +45,7 @@ tantivy = "0.27"
 tempfile = "3"
 toml = "1"
 toml_edit = "0.25"
+trash = { version = "5.2", default-features = false, features = ["freedesktop"] }
 
 # Strict lints for our own crates. The vendored orgize fork does not opt in.
 [workspace.lints.rust]

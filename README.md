@@ -122,6 +122,11 @@ most recently changed first; the choice under the folder name is remembered
 for each notes folder. When the list is longer than the window, **Show
 more** opens the rest.
 
+Right-click a file to rename it, move it to a folder, show it in your file
+manager, or delete it (it goes to the trash, and Undo brings it back).
+Right-click a heading in the outline to edit, move, mark done, archive or
+delete it; Shift+F10 or the Menu key opens the same menu from the keyboard.
+
 ### Capturing and moving notes
 
 **Capture** in the top bar (Ctrl+Shift+N, ⌘N) starts a new entry in the

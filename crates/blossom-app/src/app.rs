@@ -53,6 +53,7 @@ use crate::icons;
 use crate::keys::{self, AppKey};
 use crate::log::{self, Log};
 use crate::meaning;
+use crate::menu::{self, ContextMenu};
 use crate::meta;
 use crate::newfile::{self, NewFile, NewFileMsg};
 use crate::outline;
@@ -186,6 +187,50 @@ pub struct App {
     files_expanded: bool,
     /// The notes folder's tags, most used first (S14 R11).
     tags: Arc<Vec<(String, usize)>>,
+    /// The open right-click menu (S19).
+    menu: Option<ContextMenu>,
+    /// Where the pointer last was, while over the lists (for menus).
+    pointer_at: Option<iced::Point>,
+    /// A file being renamed in place in the sidebar (S19 R3).
+    renaming: Option<Rename>,
+    /// A renamed file was open: open it under its new name when done.
+    follow_rename: Option<String>,
+    /// The window's size, to keep menus inside it.
+    window_size: Option<iced::Size>,
+}
+
+/// A file being renamed in the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Rename {
+    /// Its path now.
+    from: String,
+    /// What is typed.
+    input: String,
+    /// The folder kept in front of what is typed (Rename), or `None` when
+    /// the whole path is typed (Move to folder).
+    folder: Option<String>,
+}
+
+impl Rename {
+    /// The new path, or why it can't be.
+    fn target(&self, files: &[FileInfo]) -> Result<String, String> {
+        let typed = match &self.folder {
+            Some(folder) => format!("{folder}{}", self.input.trim()),
+            None => self.input.clone(),
+        };
+        let path = blossom_vault::ops::new_file_path(&typed)?;
+        if path == self.from {
+            return Err("That is its name now".to_string());
+        }
+        let lower = path.to_lowercase();
+        if files
+            .iter()
+            .any(|f| f.path != self.from && f.path.to_lowercase() == lower)
+        {
+            return Err(format!("{path} exists already"));
+        }
+        Ok(path)
+    }
 }
 
 /// A save whose result closes its panel.
@@ -267,6 +312,20 @@ pub enum Message {
     TagPick(String),
     /// Metadata panel: the date picker (S14 R7).
     Picker(meta::PickerMsg),
+    /// A right-click menu item was chosen: close the menu, then this.
+    MenuChoose(Box<Message>),
+    /// The pointer is over the open menu (`true`) or left it.
+    MenuHover(bool),
+    /// The window opened or was resized.
+    WindowSize(iced::Size),
+    /// A heading's menu item (S19 R1).
+    HeadingAction(usize, menu::HeadingAction),
+    /// A file's menu item (S19 R2).
+    FileAction(String, menu::FileAction),
+    /// The in-place rename field.
+    RenameInput(String),
+    /// Rename the file as typed.
+    RenameSubmit,
     /// Conflict: overwrite the disk version with the unsaved edits.
     KeepMine,
     /// Conflict: drop the unsaved edits (they stay in undo).
@@ -473,6 +532,11 @@ impl App {
             log_resize: None,
             files_expanded: false,
             tags: Arc::new(Vec::new()),
+            menu: None,
+            pointer_at: None,
+            renaming: None,
+            follow_rename: None,
+            window_size: None,
         };
         if !problems.is_empty() {
             app.say(config_problem(&problems.join("; ")));
@@ -977,11 +1041,17 @@ impl App {
                 iced::Event::Window(window::Event::FileDropped(path)) => {
                     Some(Message::Dropped(path))
                 }
+                iced::Event::Window(
+                    window::Event::Resized(size) | window::Event::Opened { size, .. },
+                ) => Some(Message::WindowSize(size)),
                 iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                     Some(Message::Pointer(Pointer::Pressed))
                 }
                 iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     Some(Message::Pointer(Pointer::Released))
+                }
+                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                    Some(Message::Pointer(Pointer::RightPressed))
                 }
                 _ => None,
             }),
@@ -990,7 +1060,13 @@ impl App {
             } else {
                 Subscription::none()
             },
-            if app.drag.is_some() || app.log_resize.is_some() {
+            // Moves only while they matter: a drag, a resize, or the pointer
+            // over a list (where a right-click opens a menu at it).
+            if app.drag.is_some()
+                || app.log_resize.is_some()
+                || app.hover_heading.is_some()
+                || app.hover_file.is_some()
+            {
                 iced::event::listen_with(|event, _status, _window| match event {
                     iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                         Some(Message::Pointer(Pointer::Moved(position)))
@@ -1107,14 +1183,18 @@ impl App {
                 let p = (p != NONE).then_some(p);
                 self.edit_heading(|d, i| d.set_priority(i, p.as_deref()));
             }
-            Message::Input(field, value) => self.meta_input(field, value),
-            Message::Apply(field) => self.apply_field(field),
-            Message::TagRemove(tag) => self.remove_tag(&tag),
-            Message::TagPick(tag) => {
-                self.add_tags(vec![tag], String::new());
-                return iced::widget::operation::focus(meta::TAG_INPUT);
-            }
-            Message::Picker(m) => self.on_picker(m),
+            m @ (Message::Input(..)
+            | Message::Apply(_)
+            | Message::TagRemove(_)
+            | Message::TagPick(_)
+            | Message::Picker(_)) => return self.on_meta(m),
+            m @ (Message::WindowSize(_)
+            | Message::MenuChoose(_)
+            | Message::MenuHover(_)
+            | Message::HeadingAction(..)
+            | Message::FileAction(..)
+            | Message::RenameInput(_)
+            | Message::RenameSubmit) => return self.on_menu(m),
             Message::KeepMine => self.keep_mine(),
             Message::UseDisk => self.use_disk(),
             Message::Key(event) => return self.on_key(&event),
@@ -1655,6 +1735,9 @@ impl App {
                     self.view = View::Files;
                     self.select_file(out.path.clone());
                 }
+                if self.follow_rename.take().is_some_and(|to| to == out.path) {
+                    self.select_file(out.path.clone());
+                }
                 self.log
                     .say_undo(out.message.clone(), out.changes.clone(), Instant::now());
                 self.refresh_log();
@@ -1821,7 +1904,10 @@ impl App {
         let paths: Vec<&str> = match &op {
             Op::Complete(h, _) | Op::Archive(h) => vec![h.path.as_str()],
             Op::Refile { heading, file, .. } => vec![heading.path.as_str(), file.as_str()],
-            Op::Capture { file, .. } | Op::CreateFile { file, .. } => vec![file.as_str()],
+            Op::Capture { file, .. } | Op::CreateFile { file, .. } | Op::TrashFile(file) => {
+                vec![file.as_str()]
+            }
+            Op::RenameFile { from, to } => vec![from.as_str(), to.as_str()],
         };
         if let Some(p) = paths
             .iter()
@@ -1960,9 +2046,308 @@ impl App {
         )
     }
 
+    /// Opens the menu for what is under the pointer (S19).
+    fn open_menu_here(&mut self) {
+        let target = match (self.hover_heading, &self.hover_file) {
+            (Some(i), _) => menu::Target::Heading(i),
+            (None, Some(path)) => menu::Target::File(path.clone()),
+            (None, None) => {
+                self.menu = None;
+                return;
+            }
+        };
+        let at = self.pointer_at.unwrap_or(iced::Point::new(260.0, 120.0));
+        self.open_menu(target, at);
+    }
+
+    fn open_menu(&mut self, target: menu::Target, at: iced::Point) {
+        if self.capture.is_some() || self.diagram.is_some() {
+            return;
+        }
+        self.drag = None;
+        if let menu::Target::Heading(i) = target {
+            let _ = self.update_inner(Message::Select(Selected::Heading(i)));
+        }
+        // Kept inside the window: rows are about 30 px, the menu 200 wide.
+        let mut at = at;
+        if let Some(size) = self.window_size {
+            #[allow(clippy::cast_precision_loss)]
+            let height = self.menu_items(&target).len() as f32 * 30.0 + 12.0;
+            at.x = at.x.min(size.width - 206.0).max(0.0);
+            at.y = at.y.min(size.height - height - 4.0).max(0.0);
+        }
+        self.menu = Some(ContextMenu {
+            target,
+            at,
+            pick: None,
+            hovered: false,
+        });
+    }
+
+    /// The items of a menu for `target`, greyed out with a reason when
+    /// they can't be used now (S19 R1, R2, R6).
+    fn menu_items(&self, target: &menu::Target) -> Vec<menu::Item> {
+        use menu::{FileAction, HeadingAction, Item};
+        match target {
+            menu::Target::Heading(i) => {
+                let i = *i;
+                let doc = self.file.as_ref().and_then(|f| f.doc.as_ref());
+                let h = doc.and_then(|d| d.heading(i));
+                let done = h
+                    .and_then(|h| h.keyword.as_deref())
+                    .is_some_and(|k| doc.is_some_and(|d| d.keywords().is_done(k)));
+                let has_keyword = h.is_some_and(|h| h.keyword.is_some());
+                let act = |a| Some(Message::HeadingAction(i, a));
+                let mut items = vec![
+                    Item {
+                        label: "Edit",
+                        message: act(HeadingAction::Edit),
+                        hint: format!("Edit this heading's text ({})", keys::AppKey::Edit.hint()),
+                    },
+                    Item {
+                        label: "Move to…",
+                        message: act(HeadingAction::Move),
+                        hint: "Move it, with everything under it, to another file or heading"
+                            .into(),
+                    },
+                ];
+                if has_keyword {
+                    items.push(Item {
+                        label: if done { "Mark not done" } else { "Mark done" },
+                        message: act(HeadingAction::ToggleDone),
+                        hint: if done {
+                            "Set it back to the first open keyword".into()
+                        } else {
+                            "Set it to done (repeating items move to their next date)".into()
+                        },
+                    });
+                }
+                items.push(Item {
+                    label: "Archive",
+                    message: act(HeadingAction::Archive),
+                    hint: "Move it to the archive file (Undo brings it back)".into(),
+                });
+                items.push(Item {
+                    label: "Delete",
+                    message: act(HeadingAction::Delete),
+                    hint: "Delete it with everything under it (Undo brings it back)".into(),
+                });
+                items
+            }
+            menu::Target::File(path) => {
+                let busy = self.disk.get(path).and_then(|d| {
+                    if d.conflict.is_some() {
+                        Some("It has edits that conflict with the disk: choose a version first")
+                    } else if d.dirty() {
+                        Some("It has edits being saved: try again in a moment")
+                    } else {
+                        None
+                    }
+                });
+                let act = |a| busy.is_none().then(|| Message::FileAction(path.clone(), a));
+                let why = |hint: &str| busy.map_or_else(|| hint.to_string(), String::from);
+                vec![
+                    Item {
+                        label: "Rename…",
+                        message: act(FileAction::Rename),
+                        hint: why("Give the file a new name"),
+                    },
+                    Item {
+                        label: "Move to folder…",
+                        message: act(FileAction::MoveToFolder),
+                        hint: why("Type a folder and name, like projects/garden"),
+                    },
+                    Item {
+                        label: "Show in file manager",
+                        message: Some(Message::FileAction(path.clone(), FileAction::Show)),
+                        hint: "Open the folder that holds it".into(),
+                    },
+                    Item {
+                        label: "Delete",
+                        message: act(FileAction::Trash),
+                        hint: why("Move it to the trash (Undo brings it back)"),
+                    },
+                ]
+            }
+        }
+    }
+
+    /// Keys for the open menu, and Shift+F10 / the Menu key to open one on
+    /// the selected heading (S19 R5).
+    fn menu_key(&mut self, key: &Key, modifiers: keyboard::Modifiers) -> Option<Task<Message>> {
+        use keyboard::key::Named;
+        let Key::Named(named) = key else { return None };
+        if *named == Named::Escape && self.renaming.take().is_some() {
+            return Some(Task::none());
+        }
+        if self.menu.is_none() {
+            let opens = *named == Named::ContextMenu || (*named == Named::F10 && modifiers.shift());
+            let selected = self.file.as_ref().and_then(|f| match f.selected {
+                Selected::Heading(i) if f.editor.is_none() => Some(i),
+                _ => None,
+            });
+            if opens && let Some(i) = selected {
+                let at = self.pointer_at.unwrap_or(iced::Point::new(260.0, 120.0));
+                self.open_menu(menu::Target::Heading(i), at);
+                return Some(Task::none());
+            }
+            return None;
+        }
+        let items = self.menu_items(&self.menu.as_ref()?.target);
+        let m = self.menu.as_mut()?;
+        match named {
+            Named::ArrowDown | Named::Tab if !modifiers.shift() => {
+                m.pick = menu::step(&items, m.pick, true);
+            }
+            Named::ArrowUp | Named::Tab => m.pick = menu::step(&items, m.pick, false),
+            Named::Escape => self.menu = None,
+            Named::Enter => {
+                let chosen = m
+                    .pick
+                    .and_then(|i| items.get(i))
+                    .and_then(|it| it.message.clone());
+                self.menu = None;
+                if let Some(msg) = chosen {
+                    return Some(self.update_inner(msg));
+                }
+            }
+            _ => return None,
+        }
+        Some(Task::none())
+    }
+
+    /// The menu's and the rename field's messages.
+    fn on_menu(&mut self, m: Message) -> Task<Message> {
+        match m {
+            Message::MenuChoose(msg) => {
+                self.menu = None;
+                return self.update_inner(*msg);
+            }
+            Message::WindowSize(size) => self.window_size = Some(size),
+            Message::MenuHover(on) => {
+                if let Some(menu) = &mut self.menu {
+                    menu.hovered = on;
+                }
+            }
+            Message::HeadingAction(i, a) => return self.heading_action(i, a),
+            Message::FileAction(path, a) => return self.file_action(path, a),
+            Message::RenameInput(s) => {
+                if let Some(r) = &mut self.renaming {
+                    r.input = s;
+                }
+            }
+            Message::RenameSubmit => {
+                let Some(r) = self.renaming.clone() else {
+                    return Task::none();
+                };
+                match r.target(&self.files) {
+                    Err(why) => self.say(why),
+                    Ok(to) => {
+                        self.renaming = None;
+                        if self.file.as_ref().is_some_and(|f| f.path == r.from) {
+                            self.follow_rename = Some(to.clone());
+                        }
+                        self.run(Op::RenameFile { from: r.from, to });
+                    }
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// A heading's menu item: the heading is already selected.
+    fn heading_action(&mut self, i: usize, a: menu::HeadingAction) -> Task<Message> {
+        use menu::HeadingAction;
+        let _ = self.update_inner(Message::Select(Selected::Heading(i)));
+        match a {
+            HeadingAction::Edit => return self.start_editing(),
+            HeadingAction::Move => return self.start_refile(),
+            HeadingAction::Archive => {
+                if let Some(h) = self.selected_ref() {
+                    self.run(Op::Archive(h));
+                }
+            }
+            HeadingAction::ToggleDone => {
+                let Some(doc) = self.file.as_ref().and_then(|f| f.doc.clone()) else {
+                    return Task::none();
+                };
+                let kw = doc.keywords();
+                let done = doc
+                    .heading(i)
+                    .and_then(|h| h.keyword.as_deref())
+                    .is_some_and(|k| kw.is_done(k));
+                let next = kw.all().find(|k| kw.is_done(k) != done).map(String::from);
+                if let Some(next) = next {
+                    return self.update_inner(Message::SetKeyword(next));
+                }
+            }
+            HeadingAction::Delete => {
+                let title = self
+                    .file
+                    .as_ref()
+                    .and_then(|f| f.doc.as_ref())
+                    .and_then(|d| d.heading(i))
+                    .map_or_else(String::new, |h| h.title.clone());
+                self.edit_file_heading(Document::delete_subtree);
+                self.say(format!(
+                    "Deleted “{title}”; Undo above the note brings it back"
+                ));
+            }
+        }
+        Task::none()
+    }
+
+    /// A file's menu item.
+    fn file_action(&mut self, path: String, a: menu::FileAction) -> Task<Message> {
+        use menu::FileAction;
+        match a {
+            FileAction::Rename | FileAction::MoveToFolder => {
+                let stem = path.strip_suffix(".org").unwrap_or(&path).to_string();
+                self.renaming = Some(if a == FileAction::Rename {
+                    let (folder, name) = stem
+                        .rsplit_once('/')
+                        .map_or((String::new(), stem.clone()), |(d, n)| {
+                            (format!("{d}/"), n.to_string())
+                        });
+                    Rename {
+                        from: path,
+                        input: name,
+                        folder: Some(folder),
+                    }
+                } else {
+                    Rename {
+                        from: path,
+                        input: stem,
+                        folder: None,
+                    }
+                });
+                return iced::widget::operation::focus(RENAME_INPUT);
+            }
+            FileAction::Show => {
+                let folder = self.root.as_ref().map(|r| {
+                    let full = r.join(&path);
+                    full.parent().map_or_else(|| r.clone(), Path::to_path_buf)
+                });
+                if let Some(folder) = folder
+                    && let Err(e) = open_externally(&folder.display().to_string())
+                {
+                    self.say(format!("Couldn't open the file manager: {e}"));
+                }
+            }
+            FileAction::Trash => self.run(Op::TrashFile(path)),
+        }
+        Task::none()
+    }
+
     /// Dragging a heading onto a sidebar file (S13 R6–R9).
     fn on_pointer(&mut self, p: Pointer) {
         match p {
+            Pointer::RightPressed => self.open_menu_here(),
+            Pointer::Pressed if self.menu.as_ref().is_some_and(|m| !m.hovered) => {
+                // A press outside the menu closes it, and does nothing else.
+                self.menu = None;
+            }
             Pointer::Pressed => {
                 let busy = self.capture.is_some()
                     || self.diagram.is_some()
@@ -1976,6 +2361,7 @@ impl App {
                 }
             }
             Pointer::Moved(at) => {
+                self.pointer_at = Some(at);
                 if let Some(d) = &mut self.drag {
                     d.moved(at);
                 }
@@ -2315,6 +2701,22 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The metadata panel's messages (S14).
+    fn on_meta(&mut self, m: Message) -> Task<Message> {
+        match m {
+            Message::Input(field, value) => self.meta_input(field, value),
+            Message::Apply(field) => self.apply_field(field),
+            Message::TagRemove(tag) => self.remove_tag(&tag),
+            Message::TagPick(tag) => {
+                self.add_tags(vec![tag], String::new());
+                return iced::widget::operation::focus(meta::TAG_INPUT);
+            }
+            Message::Picker(m) => self.on_picker(m),
+            _ => {}
+        }
+        Task::none()
     }
 
     /// The panel's fields: capture's while capturing, else the open file's.
@@ -2700,23 +3102,20 @@ impl App {
         }
     }
 
-    fn on_key(&mut self, event: &keyboard::Event) -> Task<Message> {
-        let keyboard::Event::KeyPressed {
-            key,
-            modifiers,
-            physical_key,
-            ..
-        } = event
-        else {
-            return Task::none();
-        };
+    /// Keys for what floats over the rest: a drag, a menu, the date
+    /// picker or tag suggestions, and `~` for the log. `None` when the key
+    /// isn't theirs.
+    fn early_key(&mut self, key: &Key, modifiers: keyboard::Modifiers) -> Option<Task<Message>> {
         if matches!(key, Key::Named(keyboard::key::Named::Escape))
             && self.drag.take().is_some_and(|d| d.active)
         {
-            return Task::none();
+            return Some(Task::none());
+        }
+        if let Some(task) = self.menu_key(key, modifiers) {
+            return Some(task);
         }
         if self.meta_key(key) {
-            return Task::none();
+            return Some(Task::none());
         }
         // `~` opens the log; a text field or the editor takes the key
         // first, so typing `~` there still types it (S12 R5).
@@ -2728,7 +3127,23 @@ impl App {
             && self.diagram.is_none()
         {
             self.toggle_log();
+            return Some(Task::none());
+        }
+        None
+    }
+
+    fn on_key(&mut self, event: &keyboard::Event) -> Task<Message> {
+        let keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            ..
+        } = event
+        else {
             return Task::none();
+        };
+        if let Some(task) = self.early_key(key, *modifiers) {
+            return task;
         }
         if self.diagram.is_some() {
             let edit = match key.as_ref() {
@@ -2848,6 +3263,18 @@ impl App {
         if plan.agenda_menu {
             self.agenda_place.menu = true;
         }
+        match plan.menu.as_deref() {
+            Some("heading") => {
+                let i = plan.heading.unwrap_or(0);
+                self.open_menu(menu::Target::Heading(i), iced::Point::new(330.0, 140.0));
+            }
+            Some("file") => {
+                if let Some(path) = self.file.as_ref().map(|f| f.path.clone()) {
+                    self.open_menu(menu::Target::File(path), iced::Point::new(90.0, 150.0));
+                }
+            }
+            _ => {}
+        }
         if plan.picker {
             self.on_picker(meta::PickerMsg::Toggle(Field::Scheduled));
         }
@@ -2861,6 +3288,7 @@ impl App {
                     path: "work.org".into(),
                     before: None,
                     after: String::new(),
+                    removed: false,
                 }],
                 Instant::now(),
             );
@@ -3075,7 +3503,11 @@ impl App {
             .into(),
             None => space::horizontal().width(0).into(),
         };
-        stack![out, label].into()
+        let top = match &self.menu {
+            Some(m) => menu::view(m, self.menu_items(&m.target)),
+            None => label,
+        };
+        stack![out, top].into()
     }
 
     /// The message line: the newest message until it fades, Undo when it
@@ -3354,6 +3786,43 @@ impl App {
             .into()
     }
 
+    /// The rename field in place of a file's row (S19 R3): what it will be
+    /// called, or why not, under it.
+    fn rename_row(&self, depth: usize) -> Element<'_, Message> {
+        let Some(r) = &self.renaming else {
+            return space::horizontal().into();
+        };
+        let (note, ok) = match r.target(&self.files) {
+            Ok(to) => (format!("Enter renames it to {to}; Esc keeps it"), true),
+            Err(why) => (why, false),
+        };
+        let mut field = row![].spacing(2).align_y(iced::Center);
+        if let Some(folder) = r.folder.as_ref().filter(|f| !f.is_empty()) {
+            field = field.push(text(folder.clone()).size(12).style(dim));
+        }
+        field = field.push(
+            text_input("New name", &r.input)
+                .id(RENAME_INPUT)
+                .on_input(Message::RenameInput)
+                .on_submit(Message::RenameSubmit)
+                .size(13)
+                .padding([2, 4]),
+        );
+        column![
+            field,
+            text(note).size(11).style(move |theme: &Theme| text::Style {
+                color: Some(if ok {
+                    theme.extended_palette().background.strong.text
+                } else {
+                    theme.palette().danger
+                }),
+            }),
+        ]
+        .spacing(2)
+        .padding(indent(depth, 14.0))
+        .into()
+    }
+
     /// One row of the file list: a folder, or a file (a drop target while
     /// a heading is dragged, S13).
     fn file_row(&self, r: tree::Row) -> Element<'_, Message> {
@@ -3378,6 +3847,11 @@ impl App {
             .width(Fill)
             .style(style::row(false))
             .into(),
+            tree::Row::File { info, depth, .. }
+                if self.renaming.as_ref().is_some_and(|r| r.from == info.path) =>
+            {
+                self.rename_row(depth)
+            }
             tree::Row::File {
                 info,
                 name,
@@ -4230,6 +4704,9 @@ fn depth_width(depth: usize) -> f32 {
     d * 16.0
 }
 
+/// The rename field's widget id.
+const RENAME_INPUT: &str = "rename-file";
+
 /// The height of a row in the sidebar's file list: fixed, so the list
 /// knows how many fit (S18 R3).
 const SIDEBAR_ROW: f32 = 28.0;
@@ -4443,6 +4920,7 @@ mod tests {
                 path: "work/garden.org".into(),
                 before: None,
                 after: "#+TITLE: Garden\n".into(),
+                removed: false,
             }],
             path: "work/garden.org".into(),
             heading: None,
@@ -4957,6 +5435,7 @@ mod tests {
                 path: "b.org".into(),
                 before: Some("* x\n* y\n".into()),
                 after: "* y\n".into(),
+                removed: false,
             }],
             path: "b.org".into(),
             heading: Some(0),
@@ -5669,6 +6148,140 @@ mod tests {
         assert_eq!(text_of(&a), "* one\n");
         let _ = a.update(Message::EditorCommand(Command::Undo));
         assert!(!a.capture.as_ref().unwrap().entry().contains("DEADLINE"));
+    }
+
+    #[test]
+    fn right_click_menus_on_headings() {
+        // S19 R1, R5.
+        let mut a = loaded("* TODO one\n* two\n");
+        let at = iced::Point::new(40.0, 80.0);
+        let _ = a.update(Message::HoverHeading(0, true));
+        let _ = a.update(Message::Pointer(Pointer::Moved(at)));
+        let _ = a.update(Message::Pointer(Pointer::RightPressed));
+        let m = a.menu.as_ref().unwrap();
+        assert_eq!((m.target.clone(), m.at), (menu::Target::Heading(0), at));
+        assert_eq!(a.file.as_ref().unwrap().selected, Selected::Heading(0));
+        let labels: Vec<&str> = a
+            .menu_items(&menu::Target::Heading(0))
+            .iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(
+            labels,
+            ["Edit", "Move to…", "Mark done", "Archive", "Delete"]
+        );
+        // No keyword: no Mark done.
+        assert_eq!(a.menu_items(&menu::Target::Heading(1)).len(), 4);
+        let _ = a.view();
+        // ↓ ↓ ↓ Enter: Mark done.
+        for _ in 0..3 {
+            let _ = a.update(key(keyboard::key::Named::ArrowDown));
+        }
+        let _ = a.update(key(keyboard::key::Named::Enter));
+        assert!(a.menu.is_none());
+        assert!(text_of(&a).starts_with("* DONE one\nCLOSED:"));
+        // Delete, then Undo brings it back.
+        let _ = a.update(Message::MenuChoose(Box::new(Message::HeadingAction(
+            1,
+            menu::HeadingAction::Delete,
+        ))));
+        assert!(!text_of(&a).contains("two"));
+        let _ = a.update(Message::Undo);
+        assert!(text_of(&a).contains("* two"));
+        // A press outside closes the menu; inside it doesn't.
+        let _ = a.update(Message::Pointer(Pointer::RightPressed));
+        let _ = a.update(Message::MenuHover(true));
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        assert!(a.menu.is_some());
+        let _ = a.update(Message::MenuHover(false));
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        assert!(a.menu.is_none());
+    }
+
+    #[test]
+    fn right_click_menus_on_files() {
+        // S19 R2–R4, R6.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let info = |p: &str| FileInfo {
+            path: p.into(),
+            headings: 0,
+            open_tasks: 0,
+            conflict: false,
+            modified_ns: 0,
+        };
+        a.files = Arc::new(vec![
+            info("a.org"),
+            info("work/b.org"),
+            info("work/Old.org"),
+            info("C.org"),
+        ]);
+        let _ = a.update(Message::HoverFile("work/b.org".into(), true));
+        let _ = a.update(Message::Pointer(Pointer::RightPressed));
+        assert_eq!(
+            a.menu.as_ref().unwrap().target,
+            menu::Target::File("work/b.org".into())
+        );
+        let _ = a.view();
+        // Rename keeps the folder; the field says what it will be.
+        let _ = a.update(Message::MenuChoose(Box::new(Message::FileAction(
+            "work/b.org".into(),
+            menu::FileAction::Rename,
+        ))));
+        assert_eq!(a.renaming.as_ref().unwrap().input, "b");
+        let _ = a.update(Message::RenameInput("old".into()));
+        assert!(
+            a.renaming
+                .as_ref()
+                .unwrap()
+                .target(&a.files)
+                .unwrap_err()
+                .contains("exists")
+        );
+        let _ = a.view();
+        let _ = a.update(Message::RenameInput("garden".into()));
+        let _ = a.update(Message::RenameSubmit);
+        let ops: Vec<Op> = sent
+            .take()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Run(op) => Some(op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ops,
+            [Op::RenameFile {
+                from: "work/b.org".into(),
+                to: "work/garden.org".into()
+            }]
+        );
+        // Move to folder types the whole path; Esc closes it.
+        let _ = a.update(Message::FileAction(
+            "a.org".into(),
+            menu::FileAction::MoveToFolder,
+        ));
+        assert_eq!(a.renaming.as_ref().unwrap().input, "a");
+        let _ = a.update(key(keyboard::key::Named::Escape));
+        assert!(a.renaming.is_none());
+        // Delete goes to the trash.
+        let _ = a.update(Message::FileAction("a.org".into(), menu::FileAction::Trash));
+        assert!(
+            sent.take()
+                .iter()
+                .any(|r| matches!(r, Request::Run(Op::TrashFile(p)) if p == "a.org"))
+        );
+        // A file with unsaved edits can't be renamed or deleted yet.
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        let _ = a.update(Message::StartEditing);
+        let _ = a.update(Message::EditorAction(Action::Edit(Edit::Insert('x'))));
+        let items = a.menu_items(&menu::Target::File("a.org".into()));
+        assert!(items[0].message.is_none() && items[0].hint.contains("being saved"));
+        assert!(
+            items[2].message.is_some(),
+            "Show in file manager still works"
+        );
     }
 
     #[test]

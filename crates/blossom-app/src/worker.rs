@@ -115,6 +115,15 @@ pub enum Op {
         /// Its text.
         text: String,
     },
+    /// Rename or move a file (S19 R3).
+    RenameFile {
+        /// Its path now.
+        from: String,
+        /// The new path.
+        to: String,
+    },
+    /// Move a file to the system trash (S19 R4).
+    TrashFile(String),
     /// Add a capture entry.
     Capture {
         /// Target file.
@@ -964,6 +973,8 @@ fn run_op(o: &Open, op: Op) -> Result<Outcome, OpError> {
             entry,
         } => o.vault.capture(&file, &target, &entry, now.date()),
         Op::CreateFile { file, text } => o.vault.create_file(&file, &text),
+        Op::RenameFile { from, to } => o.vault.rename_file(&from, &to),
+        Op::TrashFile(file) => o.vault.trash_file(&file),
     }
 }
 
