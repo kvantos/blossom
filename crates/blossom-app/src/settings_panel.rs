@@ -61,10 +61,10 @@ impl Section {
 /// How search by meaning works: `[semantic] model`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelChoice {
-    /// The built-in English model.
-    English,
-    /// The built-in multilingual model.
-    Multilingual,
+    /// A built-in model.
+    Builtin(blossom_semantic::Model),
+    /// A model folder of the user's own (spec S16 R10).
+    Custom,
     /// An OpenAI-compatible server.
     Server,
 }
@@ -74,11 +74,11 @@ impl ModelChoice {
     #[must_use]
     pub fn offered() -> Vec<ModelChoice> {
         if cfg!(feature = "builtin-model") {
-            vec![
-                ModelChoice::English,
-                ModelChoice::Multilingual,
-                ModelChoice::Server,
-            ]
+            blossom_semantic::Model::ALL
+                .into_iter()
+                .map(ModelChoice::Builtin)
+                .chain([ModelChoice::Custom, ModelChoice::Server])
+                .collect()
         } else {
             vec![ModelChoice::Server]
         }
@@ -87,11 +87,13 @@ impl ModelChoice {
     /// The choice `[semantic] model` names; an unknown name is `None`.
     #[must_use]
     pub fn from_config(model: Option<&str>) -> Option<ModelChoice> {
-        match model.map(|m| m.trim().to_ascii_lowercase()).as_deref() {
-            None | Some("english") => Some(ModelChoice::English),
-            Some("multilingual") => Some(ModelChoice::Multilingual),
-            Some("server") => Some(ModelChoice::Server),
-            Some(_) => None,
+        let Some(name) = model.map(|m| m.trim().to_ascii_lowercase()) else {
+            return Some(ModelChoice::Builtin(blossom_semantic::Model::English));
+        };
+        match name.as_str() {
+            "custom" => Some(ModelChoice::Custom),
+            "server" => Some(ModelChoice::Server),
+            n => blossom_semantic::Model::from_name(n).map(ModelChoice::Builtin),
         }
     }
 
@@ -99,8 +101,8 @@ impl ModelChoice {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            ModelChoice::English => "english",
-            ModelChoice::Multilingual => "multilingual",
+            ModelChoice::Builtin(m) => m.name(),
+            ModelChoice::Custom => "custom",
             ModelChoice::Server => "server",
         }
     }
@@ -109,15 +111,14 @@ impl ModelChoice {
     #[must_use]
     pub fn builtin(self) -> Option<blossom_semantic::Model> {
         match self {
-            ModelChoice::English => Some(blossom_semantic::Model::English),
-            ModelChoice::Multilingual => Some(blossom_semantic::Model::Multilingual),
-            ModelChoice::Server => None,
+            ModelChoice::Builtin(m) => Some(m),
+            _ => None,
         }
     }
 
     fn label(self) -> String {
-        match self.builtin() {
-            Some(m) => {
+        match self {
+            ModelChoice::Builtin(m) => {
                 let name = m.display_name();
                 let mut chars = name.chars();
                 let first = chars.next().map(|c| c.to_uppercase().to_string());
@@ -128,7 +129,11 @@ impl ModelChoice {
                     m.download_mb()
                 )
             }
-            None => "A server: Ollama, or any OpenAI-compatible one".to_string(),
+            ModelChoice::Custom => "A model folder of your own (BERT, safetensors)".to_string(),
+            ModelChoice::Server => {
+                "A server: Ollama, or any OpenAI-compatible one. For other models, run them in Ollama and choose this."
+                    .to_string()
+            }
         }
     }
 }
@@ -180,6 +185,27 @@ pub enum Setting {
     ApplyServer,
     /// Download the chosen built-in model now.
     Download,
+    /// The custom model's folder field.
+    CustomPath(String),
+    /// The custom model's query prefix field.
+    QueryPrefix(String),
+    /// The custom model's passage prefix field.
+    PassagePrefix(String),
+    /// Write the custom model's fields.
+    ApplyCustom,
+    /// Choose the custom model's folder with the system's picker.
+    PickCustom,
+    /// The folder chosen for the custom model.
+    CustomPicked(Option<std::path::PathBuf>),
+    /// Install the chosen built-in model from a folder (S16 R8).
+    Install,
+    /// The folder to install from was chosen.
+    InstallFrom(Option<std::path::PathBuf>),
+    /// Installing finished: the model's name, or why not.
+    #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // nothing to install
+    Installed(Result<String, String>),
+    /// Open the model's folder in the file manager.
+    ShowModelFolder,
 }
 
 /// An hour of the day for the working hours, shown as `08:00`.
@@ -201,6 +227,14 @@ pub struct Panel {
     pub server: String,
     /// The server's model being typed.
     pub server_model: String,
+    /// The custom model's folder being typed.
+    pub custom_path: String,
+    /// The custom model's query prefix being typed.
+    pub query_prefix: String,
+    /// The custom model's passage prefix being typed.
+    pub passage_prefix: String,
+    /// A model is being installed from a folder.
+    pub installing: bool,
     /// The time zone picker: every zone, filtered as you type.
     pub zones: combo_box::State<String>,
 }
@@ -212,6 +246,10 @@ pub struct SearchState<'a> {
     pub model: Option<ModelChoice>,
     /// `server` and `server_model` as written in the config.
     pub saved_server: (&'a str, &'a str),
+    /// `custom_path`, `query_prefix` and `passage_prefix` as written.
+    pub saved_custom: (&'a str, &'a str, &'a str),
+    /// Where the chosen built-in model's files go.
+    pub model_dir: Option<std::path::PathBuf>,
     /// Whether the chosen built-in model is downloaded.
     pub downloaded: bool,
     /// How search by meaning is getting on, once started.
@@ -547,7 +585,13 @@ fn search_section<'a>(p: &'a Panel, s: &SearchState<'a>) -> Element<'a, Message>
     }
     match s.model {
         Some(ModelChoice::Server) => parts.push(server_fields(p, s.saved_server)),
-        Some(m) => parts.push(model_state(m, s)),
+        Some(ModelChoice::Custom) => parts.push(custom_fields(p, s.saved_custom)),
+        Some(m) => {
+            parts.push(model_state(m, s));
+            if !s.downloaded {
+                parts.push(by_hand(m, p, s));
+            }
+        }
         None => {}
     }
     Column::with_children(parts).spacing(10).into()
@@ -587,6 +631,126 @@ fn model_state<'a>(m: ModelChoice, s: &SearchState<'a>) -> Element<'a, Message> 
             "Not downloaded yet. Open a notes folder first to download it.".to_string()
         }),
         download,
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// Installing the chosen built-in model by hand (S16 R8): where its
+/// files go, where to get them, and a button to copy them in from a
+/// folder after checking them.
+fn by_hand<'a>(m: ModelChoice, p: &Panel, s: &SearchState<'a>) -> Element<'a, Message> {
+    let Some(model) = m.builtin() else {
+        return column![].into();
+    };
+    let folder = s
+        .model_dir
+        .as_ref()
+        .map_or_else(String::new, |d| d.display().to_string());
+    let files: Vec<&str> = model.files().iter().map(|f| f.name).collect();
+    let mut install = button(
+        text(if p.installing {
+            "Installing…"
+        } else {
+            "Install from folder…"
+        })
+        .size(13),
+    )
+    .padding([4, 12])
+    .style(button::secondary);
+    if !p.installing {
+        install = install.on_press(send(Setting::Install));
+    }
+    column![
+        heading("Or install it by hand"),
+        text(format!(
+            "Download {} from huggingface.co/{} (revision {}) into a folder, then choose it \
+             here; Blossom checks each file and copies them to {folder}. Copying the files \
+             there yourself works too.",
+            files.join(", "),
+            model.repo(),
+            &model.revision()[..7],
+        ))
+        .size(12)
+        .style(dim),
+        row![
+            install,
+            button(text("Show folder").size(13))
+                .on_press(send(Setting::ShowModelFolder))
+                .padding([4, 12])
+                .style(button::text),
+        ]
+        .spacing(8),
+    ]
+    .spacing(6)
+    .into()
+}
+
+/// A custom model's folder and prefixes, applied together (S16 R10).
+fn custom_fields<'a>(p: &'a Panel, saved: (&str, &str, &str)) -> Element<'a, Message> {
+    let field = |label, placeholder, value: &'a str, on: fn(String) -> Setting| {
+        row![
+            text(label).size(13).width(110),
+            text_input(placeholder, value)
+                .on_input(move |s| send(on(s)))
+                .on_submit(send(Setting::ApplyCustom))
+                .size(13)
+                .padding([4, 8]),
+        ]
+        .spacing(8)
+        .align_y(iced::Center)
+    };
+    let changed = (
+        p.custom_path.trim(),
+        p.query_prefix.as_str(),
+        p.passage_prefix.as_str(),
+    ) != (saved.0.trim(), saved.1, saved.2);
+    let mut apply = button(text("Apply").size(13))
+        .padding([4, 12])
+        .style(button::primary);
+    if changed {
+        apply = apply.on_press(send(Setting::ApplyCustom));
+    }
+    column![
+        row![
+            field(
+                "Folder",
+                "~/models/my-model",
+                &p.custom_path,
+                Setting::CustomPath
+            ),
+            button(text("Choose…").size(13))
+                .on_press(send(Setting::PickCustom))
+                .padding([4, 10])
+                .style(button::secondary),
+        ]
+        .spacing(8)
+        .align_y(iced::Center),
+        field(
+            "Search prefix",
+            "e.g. query: ",
+            &p.query_prefix,
+            Setting::QueryPrefix
+        ),
+        field(
+            "Note prefix",
+            "e.g. passage: ",
+            &p.passage_prefix,
+            Setting::PassagePrefix
+        ),
+        row![
+            text(
+                "The folder needs config.json, tokenizer.json and model.safetensors of a BERT \
+                 or XLM-RoBERTa sentence model. The prefixes are what its model card asks for; \
+                 leave them empty if it asks for none."
+            )
+            .size(12)
+            .style(dim)
+            .width(Fill),
+            apply,
+        ]
+        .spacing(8)
+        .align_y(iced::Center),
     ]
     .spacing(8)
     .into()

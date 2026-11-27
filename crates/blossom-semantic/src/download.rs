@@ -61,6 +61,65 @@ pub fn download(
     download_files(&base, model.files(), &model.dir(data_dir), progress)
 }
 
+/// Installs `model` from a folder the user downloaded it to (spec S16
+/// R8): each file must have its pinned size and SHA-256; each is copied
+/// to a `.part` file and renamed into place, so a half-copied model never
+/// counts as there.
+///
+/// # Errors
+///
+/// A missing file, one with another size or checksum (named, so the user
+/// knows which to fetch again), or a disk error.
+pub fn install_from(model: Model, from: &Path, data_dir: &Path) -> Result<(), SemanticError> {
+    install_files(model.files(), from, &model.dir(data_dir)).map_err(|e| match e {
+        SemanticError::Embed(why) => SemanticError::Embed(format!(
+            "{why} (the {} model, revision {})",
+            model.display_name(),
+            &model.revision()[..7]
+        )),
+        e => e,
+    })
+}
+
+/// Checks `files` in `from` and copies them into `dir`.
+fn install_files(files: &[ModelFile], from: &Path, dir: &Path) -> Result<(), SemanticError> {
+    for f in files {
+        let src = from.join(f.name);
+        let size = fs::metadata(&src)
+            .map_err(|_| SemanticError::Embed(format!("{} has no {}", from.display(), f.name)))?
+            .len();
+        if size != f.size {
+            return Err(SemanticError::Embed(format!(
+                "{} is {size} bytes, not the expected {}",
+                f.name, f.size
+            )));
+        }
+        let mut hash = Sha256::new();
+        let mut input = fs::File::open(&src)?;
+        let mut buf = vec![0; 256 * 1024];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+        }
+        if hex(&hash.finalize()) != f.sha256 {
+            return Err(SemanticError::Embed(format!(
+                "{} doesn't match the expected checksum; download it again",
+                f.name
+            )));
+        }
+    }
+    fs::create_dir_all(dir)?;
+    for f in files {
+        let part = dir.join(format!("{}.part", f.name));
+        fs::copy(from.join(f.name), &part)?;
+        fs::rename(&part, dir.join(f.name))?;
+    }
+    Ok(())
+}
+
 /// Downloads `files` from `base/<name>` into `dir`.
 fn download_files(
     base: &str,
@@ -293,6 +352,28 @@ mod tests {
         );
         assert_eq!(fs::read(dir.path().join("b.bin")).unwrap(), b);
         assert!(calls >= 2);
+    }
+
+    #[test]
+    fn installs_from_a_folder_after_checking() {
+        // S16 R8.
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let a = b"alpha".to_vec();
+        let files = [spec("a.json", &a)];
+        let e = install_files(&files, from.path(), to.path()).unwrap_err();
+        assert!(e.to_string().contains("has no a.json"), "{e}");
+        fs::write(from.path().join("a.json"), b"alphx").unwrap();
+        let e = install_files(&files, from.path(), to.path()).unwrap_err();
+        assert!(e.to_string().contains("checksum"), "{e}");
+        fs::write(from.path().join("a.json"), b"alph").unwrap();
+        let e = install_files(&files, from.path(), to.path()).unwrap_err();
+        assert!(e.to_string().contains("4 bytes"), "{e}");
+        assert!(!to.path().join("a.json").exists());
+        fs::write(from.path().join("a.json"), &a).unwrap();
+        install_files(&files, from.path(), to.path()).unwrap();
+        assert_eq!(fs::read(to.path().join("a.json")).unwrap(), a);
+        assert!(!to.path().join("a.json.part").exists());
     }
 
     #[test]

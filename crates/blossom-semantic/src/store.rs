@@ -60,6 +60,58 @@ pub struct Hit {
     pub score: f32,
 }
 
+/// How far above the average score, in standard deviations, a note must
+/// be to count as close in meaning (spec S16 R2).
+const STANDS_OUT: f32 = 1.0;
+
+/// Below this many scored notes there is no telling close from far, so
+/// all are kept.
+const TOO_FEW: usize = 4;
+
+/// The hits worth showing, from `hits` sorted best first (spec S16 R2, R3).
+///
+/// Embedding models score any two texts as somewhat alike: with
+/// `multilingual-e5-small` every heading of a notes folder scored between
+/// 0.77 and 0.81 for "diagram". A fixed number of results therefore fills
+/// up with unrelated notes. So a note is kept when its score stands out
+/// from the others (at least [`STANDS_OUT`] standard deviations above
+/// their average) or when it holds every query word. Those holding the
+/// words come first, so a note saying "diagram" never ranks below one
+/// that doesn't.
+#[must_use]
+pub fn relevant(hits: Vec<Hit>, notes: &[Note], query: &str) -> Vec<Hit> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|w| w.chars().count() >= 2)
+        .collect();
+    let has_words = |h: &Hit| {
+        !words.is_empty()
+            && notes.get(h.index).is_some_and(|n| {
+                let text = passage(n).to_lowercase();
+                words.iter().all(|w| text.contains(w.as_str()))
+            })
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let n = hits.len() as f32;
+    let mean = hits.iter().map(|h| h.score).sum::<f32>() / n.max(1.0);
+    let sd = (hits.iter().map(|h| (h.score - mean).powi(2)).sum::<f32>() / n.max(1.0)).sqrt();
+    let judge = hits.len() >= TOO_FEW && sd > f32::EPSILON;
+    let (mut first, mut rest): (Vec<Hit>, Vec<Hit>) = (Vec::new(), Vec::new());
+    for h in hits {
+        if has_words(&h) {
+            first.push(h);
+        } else if !judge || (h.score - mean) / sd >= STANDS_OUT {
+            rest.push(h);
+        }
+    }
+    first.extend(rest);
+    first
+}
+
 impl VectorStore {
     /// Where the store for embedder `id` lives under `index_dir`.
     #[must_use]
@@ -184,8 +236,9 @@ impl VectorStore {
         Ok(report)
     }
 
-    /// Notes ranked by similarity to `query`, best first, at most `limit`.
-    /// Notes without a vector (not synced yet) are left out.
+    /// Notes close in meaning to `query`, at most `limit`: those holding
+    /// every query word first, then the rest by similarity (see
+    /// [`relevant`]). Notes without a vector (not synced yet) are left out.
     ///
     /// # Errors
     ///
@@ -208,6 +261,7 @@ impl VectorStore {
             })
             .collect();
         hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.index.cmp(&b.index)));
+        let mut hits = relevant(hits, notes, query);
         hits.truncate(limit);
         Ok(hits)
     }
@@ -362,6 +416,48 @@ mod tests {
             .into_iter()
             .map(Note::from)
             .collect()
+    }
+
+    #[test]
+    fn keeps_what_stands_out_and_word_matches_first() {
+        // S16 R2, R3: e5's scores for "diagram" over eleven headings; the
+        // last, weakest one holds the word.
+        let text: String = (0..11)
+            .map(|i| {
+                if i == 10 {
+                    "* draw a Diagram\n".to_string()
+                } else {
+                    format!("* note {i}\n")
+                }
+            })
+            .collect();
+        let ns = notes(&text);
+        let scores = [
+            0.813, 0.809, 0.784, 0.784, 0.784, 0.783, 0.782, 0.777, 0.771, 0.767, 0.766,
+        ];
+        let hits = scores
+            .iter()
+            .enumerate()
+            .map(|(index, &score)| Hit { index, score })
+            .collect();
+        let order: Vec<usize> = relevant(hits, &ns, "diagram")
+            .iter()
+            .map(|h| h.index)
+            .collect();
+        // The word match leads; then only the two that stand out.
+        assert_eq!(order, [10, 0, 1]);
+        // Nothing to judge by with few notes: all are kept.
+        let few = vec![
+            Hit {
+                index: 1,
+                score: 0.9,
+            },
+            Hit {
+                index: 2,
+                score: 0.1,
+            },
+        ];
+        assert_eq!(relevant(few, &ns, "zzz").len(), 2);
     }
 
     fn sync(store: &mut VectorStore, e: &dyn Embedder, notes: &[Note]) -> SyncReport {

@@ -52,7 +52,7 @@ fn embedder(backend: &Backend) -> Result<SharedEmbedder, Box<dyn Error>> {
     let data_dir = match backend {
         Backend::Builtin(_) => config::data_dir()
             .ok_or_else(|| fail("no data folder for the model (is $HOME set?)"))?,
-        Backend::Server(_) => PathBuf::new(),
+        Backend::Server(_) | Backend::Custom(_) => PathBuf::new(),
     };
     #[cfg(feature = "builtin-model")]
     if let Backend::Builtin(m) = backend

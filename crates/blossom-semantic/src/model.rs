@@ -13,6 +13,16 @@ pub enum Model {
     /// `intfloat/multilingual-e5-small`: about 100 languages, 384
     /// dimensions, ~490 MB.
     Multilingual,
+    /// `BAAI/bge-base-en-v1.5`: English, better than the small one, 768
+    /// dimensions, ~440 MB (spec S16 R9).
+    EnglishBase,
+    /// `sentence-transformers/all-MiniLM-L6-v2`: English, small and fast,
+    /// 384 dimensions, ~90 MB.
+    EnglishMini,
+    /// `intfloat/multilingual-e5-base`: about 100 languages, better than
+    /// the small one, 768 dimensions, ~1.1 GB. An XLM-RoBERTa model, not
+    /// BERT.
+    MultilingualBase,
 }
 
 /// How a model turns per-token vectors into one vector.
@@ -37,7 +47,13 @@ pub struct ModelFile {
 
 impl Model {
     /// Every built-in model.
-    pub const ALL: [Model; 2] = [Model::English, Model::Multilingual];
+    pub const ALL: [Model; 5] = [
+        Model::English,
+        Model::EnglishBase,
+        Model::EnglishMini,
+        Model::Multilingual,
+        Model::MultilingualBase,
+    ];
 
     /// The config name: `english` or `multilingual`.
     #[must_use]
@@ -45,6 +61,9 @@ impl Model {
         match self {
             Model::English => "english",
             Model::Multilingual => "multilingual",
+            Model::EnglishBase => "english-base",
+            Model::EnglishMini => "english-mini",
+            Model::MultilingualBase => "multilingual-base",
         }
     }
 
@@ -62,6 +81,9 @@ impl Model {
         match self {
             Model::English => "BAAI/bge-small-en-v1.5",
             Model::Multilingual => "intfloat/multilingual-e5-small",
+            Model::EnglishBase => "BAAI/bge-base-en-v1.5",
+            Model::EnglishMini => "sentence-transformers/all-MiniLM-L6-v2",
+            Model::MultilingualBase => "intfloat/multilingual-e5-base",
         }
     }
 
@@ -71,6 +93,9 @@ impl Model {
         match self {
             Model::English => "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
             Model::Multilingual => "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+            Model::EnglishBase => "a5beb1e3e68b9ab74eb54cfd186867f64f240e1a",
+            Model::EnglishMini => "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+            Model::MultilingualBase => "d128750597153bb5987e10b1c3493a34e5a4502a",
         }
     }
 
@@ -112,6 +137,59 @@ impl Model {
                     sha256: "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477",
                 },
             ],
+            // Pinned 2026-11-28 from Hugging Face (sizes, LFS ids, and the
+            // small files hashed after download).
+            Model::EnglishBase => &[
+                ModelFile {
+                    name: "config.json",
+                    size: 777,
+                    sha256: "bc00af31a4a31b74040d73370aa83b62da34c90b75eb77bfa7db039d90abd591",
+                },
+                ModelFile {
+                    name: "tokenizer.json",
+                    size: 711_396,
+                    sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+                },
+                ModelFile {
+                    name: "model.safetensors",
+                    size: 437_955_512,
+                    sha256: "c7c1988aae201f80cf91a5dbbd5866409503b89dcaba877ca6dba7dd0a5167d7",
+                },
+            ],
+            Model::EnglishMini => &[
+                ModelFile {
+                    name: "config.json",
+                    size: 612,
+                    sha256: "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41",
+                },
+                ModelFile {
+                    name: "tokenizer.json",
+                    size: 466_247,
+                    sha256: "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+                },
+                ModelFile {
+                    name: "model.safetensors",
+                    size: 90_868_376,
+                    sha256: "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+                },
+            ],
+            Model::MultilingualBase => &[
+                ModelFile {
+                    name: "config.json",
+                    size: 694,
+                    sha256: "9dab198f24c8c0879e481cf7822005d5ecbceedbacb390ffafa594e28d31bac4",
+                },
+                ModelFile {
+                    name: "tokenizer.json",
+                    size: 17_082_660,
+                    sha256: "62c24cdc13d4c9952d63718d6c9fa4c287974249e16b7ade6d5a85e7bbb75626",
+                },
+                ModelFile {
+                    name: "model.safetensors",
+                    size: 1_112_201_288,
+                    sha256: "a18a44fad1d0b46ded15928144138cff1135d5cc8233bdd90be5f18822de09a7",
+                },
+            ],
         }
     }
 
@@ -121,6 +199,9 @@ impl Model {
         match self {
             Model::English => "English",
             Model::Multilingual => "multilingual",
+            Model::EnglishBase => "English (better)",
+            Model::EnglishMini => "English (fastest)",
+            Model::MultilingualBase => "multilingual (better)",
         }
     }
 
@@ -144,6 +225,9 @@ impl Model {
         match self {
             Model::English => format!("bge-small-en-v1.5-{short}"),
             Model::Multilingual => format!("multilingual-e5-small-{short}"),
+            Model::EnglishBase => format!("bge-base-en-v1.5-{short}"),
+            Model::EnglishMini => format!("all-MiniLM-L6-v2-{short}"),
+            Model::MultilingualBase => format!("multilingual-e5-base-{short}"),
         }
     }
 
@@ -151,8 +235,8 @@ impl Model {
     #[must_use]
     pub fn pooling(self) -> Pooling {
         match self {
-            Model::English => Pooling::Cls,
-            Model::Multilingual => Pooling::Mean,
+            Model::English | Model::EnglishBase => Pooling::Cls,
+            Model::Multilingual | Model::EnglishMini | Model::MultilingualBase => Pooling::Mean,
         }
     }
 
@@ -160,8 +244,11 @@ impl Model {
     #[must_use]
     pub fn query_prefix(self) -> &'static str {
         match self {
-            Model::English => "Represent this sentence for searching relevant passages: ",
-            Model::Multilingual => "query: ",
+            Model::English | Model::EnglishBase => {
+                "Represent this sentence for searching relevant passages: "
+            }
+            Model::Multilingual | Model::MultilingualBase => "query: ",
+            Model::EnglishMini => "",
         }
     }
 
@@ -169,8 +256,8 @@ impl Model {
     #[must_use]
     pub fn passage_prefix(self) -> &'static str {
         match self {
-            Model::English => "",
-            Model::Multilingual => "passage: ",
+            Model::English | Model::EnglishBase | Model::EnglishMini => "",
+            Model::Multilingual | Model::MultilingualBase => "passage: ",
         }
     }
 
@@ -208,6 +295,12 @@ mod tests {
         assert_eq!(Model::English.download_size(), 134_178_443);
         assert_eq!(Model::English.download_mb(), 134);
         assert_eq!(Model::Multilingual.download_mb(), 488);
+        // S16 R9.
+        assert_eq!(Model::from_name("english-base"), Some(Model::EnglishBase));
+        assert_eq!(Model::EnglishBase.download_mb(), 439);
+        assert_eq!(Model::EnglishMini.download_mb(), 91);
+        assert_eq!(Model::MultilingualBase.download_mb(), 1129);
+        assert_eq!(Model::MultilingualBase.id(), "multilingual-e5-base-d128750");
         for m in Model::ALL {
             for f in m.files() {
                 assert_eq!(f.sha256.len(), 64);

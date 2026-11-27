@@ -102,9 +102,19 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 # time_zones = []
 
 [semantic]
-# Search by meaning: english (built in), multilingual (built in, downloaded
-# on first use) or server (an OpenAI-compatible server such as Ollama).
+# Search by meaning. Built in (downloaded once, on first use): english,
+# english-base (better, 440 MB), english-mini (fastest, 91 MB), multilingual
+# (about 100 languages), multilingual-base (better, 1.1 GB). Or custom (a
+# BERT model folder you have, see custom_path) or server (an OpenAI-compatible
+# server such as Ollama).
 # model = "english"
+
+# For custom: the folder with config.json, tokenizer.json and model.safetensors.
+# custom_path = "~/models/my-model"
+
+# For custom: put before each search and each note, as the model card says.
+# query_prefix = "query: "
+# passage_prefix = "passage: "
 
 # For server: the server's API address.
 # server = "http://localhost:11434/v1"

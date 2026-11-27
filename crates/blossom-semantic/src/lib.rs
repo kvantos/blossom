@@ -24,7 +24,7 @@ mod server;
 mod store;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use blossom_index::Note;
 use blossom_vault::config::SemanticConfig;
@@ -32,7 +32,7 @@ use blossom_vault::config::SemanticConfig;
 #[cfg(feature = "builtin-model")]
 pub use bert::{BertEmbedder, MAX_TOKENS};
 #[cfg(feature = "builtin-model")]
-pub use download::{DownloadProgress, Step, download};
+pub use download::{DownloadProgress, Step, download, install_from};
 pub use model::{Model, ModelFile, Pooling};
 pub use server::{DEFAULT_MODEL, DEFAULT_URL, ServerEmbedder, ServerSettings};
 pub use store::{Hit, Progress, SyncReport, VectorStore};
@@ -44,6 +44,21 @@ pub enum Backend {
     Builtin(Model),
     /// A server.
     Server(ServerSettings),
+    /// A model folder of the user's own (spec S16 R10).
+    Custom(CustomModel),
+}
+
+/// A model folder of the user's own: a BERT or XLM-RoBERTa sentence model
+/// in safetensors format. It isn't pinned by checksum (it is theirs); its
+/// id comes from its files, so a changed model gets fresh vectors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomModel {
+    /// The folder.
+    pub path: PathBuf,
+    /// Put before each search.
+    pub query_prefix: String,
+    /// Put before each note's text.
+    pub passage_prefix: String,
 }
 
 impl Backend {
@@ -59,9 +74,28 @@ impl Backend {
         if let Some(m) = Model::from_name(name) {
             return Ok(Backend::Builtin(m));
         }
+        if name.trim().eq_ignore_ascii_case("custom") {
+            let path = c
+                .custom_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .ok_or("[semantic] model = \"custom\" needs custom_path, the model's folder")?;
+            return Ok(Backend::Custom(CustomModel {
+                path: blossom_vault::config::expand(path),
+                query_prefix: c.query_prefix.clone().unwrap_or_default(),
+                passage_prefix: c.passage_prefix.clone().unwrap_or_default(),
+            }));
+        }
         if !name.trim().eq_ignore_ascii_case("server") {
+            let names: Vec<&str> = Model::ALL.iter().map(|m| m.name()).collect();
             return Err(format!(
-                "[semantic] model = \"{name}\": use \"english\", \"multilingual\" or \"server\""
+                "[semantic] model = \"{name}\": use {}, \"custom\" or \"server\"",
+                names
+                    .iter()
+                    .map(|n| format!("\"{n}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
         let api_key = match c.api_key_env.as_deref().map(str::trim) {
@@ -100,8 +134,10 @@ pub fn open_embedder(backend: &Backend, data_dir: &Path) -> Result<SharedEmbedde
     match backend {
         #[cfg(feature = "builtin-model")]
         Backend::Builtin(m) => Ok(Box::new(BertEmbedder::load(*m, data_dir)?)),
+        #[cfg(feature = "builtin-model")]
+        Backend::Custom(c) => Ok(Box::new(BertEmbedder::load_custom(c)?)),
         #[cfg(not(feature = "builtin-model"))]
-        Backend::Builtin(_) => {
+        Backend::Builtin(_) | Backend::Custom(_) => {
             let _ = data_dir;
             Err(SemanticError::Embed(
                 "this build has no built-in models; set model = \"server\" in [semantic]".into(),

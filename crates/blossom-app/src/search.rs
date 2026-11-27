@@ -1,5 +1,8 @@
-//! The search screen, for the query in the top bar's field (plain words, or
-//! Orgzly filters such as `i.todo t.work`): the "By meaning" switch, then the matching headings grouped by file, in the
+//! The search results, for the query in the top bar's field (plain words,
+//! or Orgzly filters such as `i.todo t.work`). They take the place of the
+//! headings list while searching, and the reading pane beside them shows
+//! the result clicked (spec S16 R5–R7). A header says what was searched,
+//! with a Words | Meaning switch and ✕; then the matching headings grouped by file, in the
 //! index's rank order. Plain words also find a file's intro (the text
 //! before its first heading, or all of a file without headings), shown
 //! first in its file's group. A result found by its body shows the line
@@ -11,8 +14,10 @@
 //! headings, or what went wrong.
 
 use blossom_index::{Note, Query};
-use iced::widget::{Column, Space, button, column, progress_bar, row, scrollable, text, toggler};
+use iced::widget::{Column, button, column, progress_bar, row, scrollable, text};
 use iced::{Element, Fill};
+
+use crate::file::Selected;
 
 use crate::app::{Message, bold, chip, dim};
 use crate::meaning::Status;
@@ -52,19 +57,48 @@ pub fn view<'a>(
     meaning: bool,
     status: Option<&'a Status>,
     results: Option<&'a SearchResults>,
+    current: Option<(&'a str, Selected)>,
 ) -> Element<'a, Message> {
-    let switch = toggler(meaning)
-        .label("By meaning")
-        .on_toggle(Message::SearchMeaning)
-        .text_size(13)
-        .size(18);
-    let mut parts: Vec<Element<'a, Message>> = vec![
-        row![Space::new().width(Fill), switch]
-            .align_y(iced::Center)
-            .into(),
-    ];
+    let mode = |label: &'static str, on: bool, hint: &'static str| {
+        crate::app::with_hint(
+            button(text(label).size(12))
+                .on_press(Message::SearchMeaning(label == "Meaning"))
+                .padding([2, 10])
+                .style(if on { button::primary } else { button::text }),
+            hint,
+        )
+    };
+    let title = if input.trim().is_empty() {
+        "Search".to_string()
+    } else {
+        format!("Results for “{}”", input.trim())
+    };
+    let header = row![
+        text(title).size(16).font(bold()).width(Fill),
+        mode(
+            "Words",
+            !meaning,
+            "Find headings with these words (and filters)"
+        ),
+        mode(
+            "Meaning",
+            meaning,
+            "Find headings about the same thing, even in other words"
+        ),
+        crate::app::with_hint(
+            button(text("✕").size(13))
+                .on_press(Message::CloseSearch)
+                .padding([2, 8])
+                .style(button::text),
+            "Back to the file's headings (Esc)",
+        ),
+    ]
+    .spacing(4)
+    .align_y(iced::Center)
+    .padding([10, 14]);
+    let mut parts: Vec<Element<'a, Message>> = Vec::new();
     if meaning {
-        meaning_view(input, status, results, &mut parts);
+        meaning_view(input, status, results, current, &mut parts);
     } else if input.trim().is_empty() {
         examples(
             "Type words to find headings, or filter:",
@@ -72,17 +106,56 @@ pub fn view<'a>(
             &mut parts,
         );
     } else if let Some(r) = results {
-        results_view(r, &mut parts);
+        results_view(r, current, &mut parts);
     }
-    scrollable(
-        Column::with_children(parts)
-            .spacing(8)
-            .padding([20, 28])
-            .max_width(860),
-    )
-    .height(Fill)
-    .width(Fill)
+    column![
+        header,
+        scrollable(
+            Column::with_children(parts)
+                .spacing(6)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 14.0,
+                    bottom: 14.0,
+                    left: 14.0,
+                })
+        )
+        .height(Fill)
+        .width(Fill),
+    ]
     .into()
+}
+
+/// The results in the order they are shown, for ↑ and ↓ (S16 R5).
+#[must_use]
+pub fn order(r: &SearchResults) -> Vec<(String, Selected)> {
+    let at = |n: &Note| {
+        let sel = if n.record.is_intro() {
+            Selected::Intro
+        } else {
+            Selected::Heading(n.record.heading)
+        };
+        (n.record.path.clone(), sel)
+    };
+    if r.meaning {
+        return r.notes.iter().map(at).collect();
+    }
+    group(&r.notes[..r.notes.len().min(LIMIT)])
+        .into_iter()
+        .flat_map(|(_, notes)| notes.into_iter().map(at))
+        .collect()
+}
+
+/// Whether `n` is the result shown in the reading pane.
+fn is_current(n: &Note, current: Option<(&str, Selected)>) -> bool {
+    current.is_some_and(|(path, sel)| {
+        n.record.path == path
+            && match sel {
+                Selected::Intro => n.record.is_intro(),
+                Selected::Heading(i) => !n.record.is_intro() && n.record.heading == i,
+                Selected::Nothing => false,
+            }
+    })
 }
 
 fn examples<'a>(lead: &'a str, list: &[(&'a str, &'a str)], parts: &mut Vec<Element<'a, Message>>) {
@@ -108,6 +181,7 @@ fn meaning_view<'a>(
     input: &'a str,
     status: Option<&'a Status>,
     results: Option<&'a SearchResults>,
+    current: Option<(&'a str, Selected)>,
     parts: &mut Vec<Element<'a, Message>>,
 ) {
     if let Some(s) = status
@@ -136,13 +210,21 @@ fn meaning_view<'a>(
     if r.notes.is_empty() {
         // While reading, the status above says so; results follow.
         if !matches!(status, Some(Status::Loading | Status::Embedding { .. })) {
-            parts.push(text("Nothing found").size(13).style(dim).into());
+            let words = Query::parse(input).split_text().0;
+            parts.push(
+                text(format!(
+                    "Nothing close in meaning to “{words}”. Try other words, or switch to Words."
+                ))
+                .size(13)
+                .style(dim)
+                .into(),
+            );
         }
         return;
     }
     parts.push(text("Closest first").size(13).style(dim).into());
     for n in &r.notes {
-        parts.push(meaning_row(n));
+        parts.push(meaning_row(n, is_current(n, current)));
     }
 }
 
@@ -216,7 +298,7 @@ fn bar<'a>(done: u64, total: u64) -> Element<'a, Message> {
 }
 
 /// A result by meaning: the heading, its file, and its first body line.
-fn meaning_row(n: &Note) -> Element<'_, Message> {
+fn meaning_row(n: &Note, current: bool) -> Element<'_, Message> {
     let r = &n.record;
     let mut title = row![].spacing(6).align_y(iced::Center);
     if let Some(k) = &r.keyword {
@@ -241,7 +323,7 @@ fn meaning_row(n: &Note) -> Element<'_, Message> {
         .on_press(Message::OpenHeading(r.path.clone(), r.heading))
         .padding([3, 6])
         .width(Fill)
-        .style(style::row(false))
+        .style(style::row(current))
         .into()
 }
 
@@ -264,7 +346,11 @@ fn first_line(text: &str) -> Option<String> {
     }
 }
 
-fn results_view<'a>(r: &'a SearchResults, parts: &mut Vec<Element<'a, Message>>) {
+fn results_view<'a>(
+    r: &'a SearchResults,
+    current: Option<(&'a str, Selected)>,
+    parts: &mut Vec<Element<'a, Message>>,
+) {
     let groups = group(&r.notes[..r.notes.len().min(LIMIT)]);
     let files = group(&r.notes).len();
     parts.push(
@@ -289,7 +375,7 @@ fn results_view<'a>(r: &'a SearchResults, parts: &mut Vec<Element<'a, Message>>)
     for (path, notes) in groups {
         parts.push(text(path).size(12).font(bold()).style(dim).into());
         for n in notes {
-            parts.push(note_row(n, &terms));
+            parts.push(note_row(n, &terms, is_current(n, current)));
         }
     }
     if r.notes.len() > LIMIT {
@@ -320,7 +406,7 @@ fn group(notes: &[Note]) -> Vec<(&str, Vec<&Note>)> {
     out
 }
 
-fn note_row<'a>(n: &'a Note, terms: &[String]) -> Element<'a, Message> {
+fn note_row<'a>(n: &'a Note, terms: &[String], current: bool) -> Element<'a, Message> {
     let r = &n.record;
     let mut title = row![].spacing(6).align_y(iced::Center);
     if r.is_intro() {
@@ -351,7 +437,7 @@ fn note_row<'a>(n: &'a Note, terms: &[String]) -> Element<'a, Message> {
         })
         .padding([3, 6])
         .width(Fill)
-        .style(style::row(false))
+        .style(style::row(current))
         .into()
 }
 

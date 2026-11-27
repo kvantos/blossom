@@ -366,6 +366,8 @@ pub enum Message {
     Format(crate::format::Format),
     /// The level picker over the editor (S14 R4).
     HeadingLevel(crate::format::Level),
+    /// Leave the search results for the file's headings (S16 R6).
+    CloseSearch,
     /// Show the search screen.
     ShowSearch,
     /// The search field changed.
@@ -606,6 +608,10 @@ impl App {
                     section: settings_panel::Section::default(),
                     server: semantic.server.clone().unwrap_or_default(),
                     server_model: semantic.server_model.clone().unwrap_or_default(),
+                    custom_path: semantic.custom_path.clone().unwrap_or_default(),
+                    query_prefix: semantic.query_prefix.clone().unwrap_or_default(),
+                    passage_prefix: semantic.passage_prefix.clone().unwrap_or_default(),
+                    installing: false,
                     zones: iced::widget::combo_box::State::new(agenda::prefs::zone_names()),
                 });
                 if self.fonts.is_none() {
@@ -633,36 +639,23 @@ impl App {
                 self.write_config(&[edit::Change::set(Some("semantic"), "model", m.name())]);
                 return Task::none();
             }
-            Setting::Server(text) => {
-                if let Some(p) = &mut self.settings_panel {
-                    p.server = text;
-                }
-                return Task::none();
-            }
-            Setting::ServerModel(text) => {
-                if let Some(p) = &mut self.settings_panel {
-                    p.server_model = text;
-                }
-                return Task::none();
-            }
-            Setting::ApplyServer => {
-                if let Some(p) = &self.settings_panel {
-                    let field = |key, value: &str| match value.trim() {
-                        "" => edit::Change::unset(Some("semantic"), key),
-                        v => edit::Change::set(Some("semantic"), key, v),
-                    };
-                    let changes = [
-                        field("server", &p.server),
-                        field("server_model", &p.server_model),
-                    ];
-                    self.write_config(&changes);
-                }
-                return Task::none();
-            }
             Setting::Download => {
                 self.send(Request::DownloadModel);
                 return Task::none();
             }
+            m @ (Setting::Server(_)
+            | Setting::ServerModel(_)
+            | Setting::ApplyServer
+            | Setting::CustomPath(_)
+            | Setting::QueryPrefix(_)
+            | Setting::PassagePrefix(_)
+            | Setting::ApplyCustom
+            | Setting::PickCustom
+            | Setting::CustomPicked(_)
+            | Setting::Install
+            | Setting::InstallFrom(_)
+            | Setting::Installed(_)
+            | Setting::ShowModelFolder) => return self.on_model_setting(m),
             Setting::Colours(c) => new.colours = c,
             Setting::Mode(m) => new.mode = m,
             Setting::ReadFont(f) => new.read_font = f.0,
@@ -708,6 +701,97 @@ impl App {
         }
     }
 
+    /// The server's and custom model's fields, and installing a model by
+    /// hand (S16 R8, R10).
+    fn on_model_setting(&mut self, m: Setting) -> Task<Message> {
+        let data_dir = self.template.data_dir.clone().or_else(config::data_dir);
+        let chosen =
+            settings_panel::ModelChoice::from_config(self.config.semantic.model.as_deref())
+                .and_then(settings_panel::ModelChoice::builtin);
+        let pick = |title: &'static str, done: fn(Option<PathBuf>) -> Setting| {
+            Task::perform(
+                async move {
+                    rfd::AsyncFileDialog::new()
+                        .set_title(title)
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                move |p| Message::Setting(done(p)),
+            )
+        };
+        let Some(p) = self.settings_panel.as_mut() else {
+            return Task::none();
+        };
+        match m {
+            Setting::Server(s) => p.server = s,
+            Setting::ServerModel(s) => p.server_model = s,
+            Setting::ApplyServer => {
+                let field = |key, value: &str| match value.trim() {
+                    "" => edit::Change::unset(Some("semantic"), key),
+                    v => edit::Change::set(Some("semantic"), key, v),
+                };
+                let changes = [
+                    field("server", &p.server),
+                    field("server_model", &p.server_model),
+                ];
+                self.write_config(&changes);
+            }
+            Setting::CustomPath(s) => p.custom_path = s,
+            Setting::QueryPrefix(s) => p.query_prefix = s,
+            Setting::PassagePrefix(s) => p.passage_prefix = s,
+            Setting::PickCustom => return pick("The model's folder", Setting::CustomPicked),
+            Setting::CustomPicked(Some(dir)) => p.custom_path = config::contract(&dir),
+            Setting::ApplyCustom => {
+                let field = |key, value: &str| {
+                    if value.is_empty() {
+                        edit::Change::unset(Some("semantic"), key)
+                    } else {
+                        edit::Change::set(Some("semantic"), key, value)
+                    }
+                };
+                let changes = [
+                    field("custom_path", p.custom_path.trim()),
+                    field("query_prefix", &p.query_prefix),
+                    field("passage_prefix", &p.passage_prefix),
+                ];
+                self.write_config(&changes);
+            }
+            Setting::Install => {
+                return pick("The folder holding the model's files", Setting::InstallFrom);
+            }
+            Setting::InstallFrom(Some(from)) => {
+                let (Some(model), Some(data_dir)) = (chosen, data_dir) else {
+                    return Task::none();
+                };
+                p.installing = true;
+                return install_model(model, from, data_dir);
+            }
+            Setting::Installed(r) => {
+                p.installing = false;
+                match r {
+                    Ok(name) => {
+                        self.done(format!("Installed the {name} model"));
+                        self.send(Request::RetryMeaning);
+                    }
+                    Err(e) => self.say(format!("Couldn't install the model: {e}")),
+                }
+            }
+            Setting::ShowModelFolder => {
+                if let (Some(model), Some(data_dir)) = (chosen, data_dir) {
+                    let dir = model.dir(&data_dir);
+                    let shown = std::fs::create_dir_all(&dir)
+                        .and_then(|()| open_externally(&dir.display().to_string()));
+                    if let Err(e) = shown {
+                        self.say(format!("Couldn't open {}: {e}", dir.display()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
     /// The Settings panel, when open.
     fn settings_view(&self) -> Option<Element<'_, Message>> {
         use settings_panel::{ModelChoice, SearchState, View};
@@ -736,6 +820,15 @@ impl App {
                     semantic.server.as_deref().unwrap_or(""),
                     semantic.server_model.as_deref().unwrap_or(""),
                 ),
+                saved_custom: (
+                    semantic.custom_path.as_deref().unwrap_or(""),
+                    semantic.query_prefix.as_deref().unwrap_or(""),
+                    semantic.passage_prefix.as_deref().unwrap_or(""),
+                ),
+                model_dir: model
+                    .and_then(ModelChoice::builtin)
+                    .zip(self.template.data_dir.clone().or_else(config::data_dir))
+                    .map(|(m, d)| m.dir(&d)),
                 downloaded,
                 status: self.meaning.as_ref(),
                 vault_open: self.root.is_some(),
@@ -1225,6 +1318,7 @@ impl App {
             Message::Agenda(m) => return self.on_agenda(&m),
             Message::Format(f) => return self.format(f),
             Message::HeadingLevel(l) => return self.heading_level(l),
+            Message::CloseSearch => self.view = View::Files,
             Message::ShowSearch => {
                 self.view = View::Search;
                 self.send_search();
@@ -1883,8 +1977,13 @@ impl App {
         }
     }
 
+    /// Opens heading `sel` of `path`. From the search results the results
+    /// stay where they are (S16 R5); from anywhere else the file's
+    /// headings come back.
     fn open_at(&mut self, path: String, sel: Selected) {
-        self.view = View::Files;
+        if self.view != View::Search {
+            self.view = View::Files;
+        }
         if let Some(f) = &mut self.file
             && f.path == path
             && f.doc.is_some()
@@ -3117,6 +3216,9 @@ impl App {
         if self.meta_key(key) {
             return Some(Task::none());
         }
+        if let Some(task) = self.search_key(key) {
+            return Some(task);
+        }
         // `~` opens the log; a text field or the editor takes the key
         // first, so typing `~` there still types it (S12 R5).
         if let Key::Character(c) = key
@@ -3130,6 +3232,43 @@ impl App {
             return Some(Task::none());
         }
         None
+    }
+
+    /// ↑ and ↓ show the next or previous result; Esc leaves the results
+    /// (S16 R5, R6).
+    fn search_key(&mut self, key: &Key) -> Option<Task<Message>> {
+        use keyboard::key::Named;
+        if self.view != View::Search || self.capture.is_some() || self.settings_panel.is_some() {
+            return None;
+        }
+        let Key::Named(named) = key else { return None };
+        let step: isize = match named {
+            Named::ArrowDown => 1,
+            Named::ArrowUp => -1,
+            Named::Escape => {
+                self.view = View::Files;
+                return Some(Task::none());
+            }
+            _ => return None,
+        };
+        let order = search::order(self.search.as_deref()?);
+        if order.is_empty() {
+            return None;
+        }
+        let now = self.file.as_ref().and_then(|f| {
+            order
+                .iter()
+                .position(|(p, s)| *p == f.path && *s == f.selected)
+        });
+        let n = isize::try_from(order.len()).ok()?;
+        let next = match now {
+            None if step > 0 => 0,
+            None => n - 1,
+            Some(i) => (isize::try_from(i).ok()? + step).rem_euclid(n),
+        };
+        let (path, sel) = order.get(usize::try_from(next).ok()?)?.clone();
+        self.open_at(path, sel);
+        Some(Task::none())
     }
 
     fn on_key(&mut self, event: &keyboard::Event) -> Task<Message> {
@@ -3406,14 +3545,25 @@ impl App {
                 panel,
             ))
         } else if self.view == View::Search {
+            // The results take the headings list's place; the reading pane
+            // shows the one clicked (S16 R5).
+            let current = self.file.as_ref().map(|f| (f.path.as_str(), f.selected));
             self.beside_sidebar(
-                container(search::view(
-                    &self.search_input,
-                    self.search_meaning,
-                    self.meaning.as_ref(),
-                    self.search.as_deref(),
-                ))
-                .width(Fill)
+                row![
+                    container(search::view(
+                        &self.search_input,
+                        self.search_meaning,
+                        self.meaning.as_ref(),
+                        self.search.as_deref(),
+                        current,
+                    ))
+                    .width(Length::FillPortion(2))
+                    .height(Fill),
+                    rule::vertical(1),
+                    container(self.reader())
+                        .width(Length::FillPortion(3))
+                        .height(Fill),
+                ]
                 .height(Fill),
             )
         } else if self.view == View::Agenda {
@@ -4408,6 +4558,29 @@ fn parse_when(input: &str, today: NaiveDate) -> Result<Option<Timestamp>, ()> {
     Ok(Some(ts))
 }
 
+/// Checks and copies a model's files from `from` (spec S16 R8), off the
+/// window's thread: hashing a large model takes a while.
+#[cfg(feature = "builtin-model")]
+fn install_model(
+    model: blossom_semantic::Model,
+    from: PathBuf,
+    data_dir: PathBuf,
+) -> Task<Message> {
+    Task::perform(
+        async move {
+            blossom_semantic::install_from(model, &from, &data_dir)
+                .map(|()| model.display_name().to_string())
+                .map_err(|e| e.to_string())
+        },
+        |r| Message::Setting(Setting::Installed(r)),
+    )
+}
+
+#[cfg(not(feature = "builtin-model"))]
+fn install_model(_: blossom_semantic::Model, _: PathBuf, _: PathBuf) -> Task<Message> {
+    Task::none()
+}
+
 /// Asks for a folder of notes with the system's folder picker.
 fn pick_folder() -> Task<Message> {
     Task::perform(
@@ -4824,6 +4997,45 @@ mod tests {
         let _ = a.update(Message::ConfigChanged);
         assert_eq!(a.settings.colours, Colours::Blossom);
         assert!(a.log.last_text().unwrap().contains("teal"));
+    }
+
+    #[test]
+    fn the_settings_panel_writes_a_custom_model() {
+        // S16 R9, R10.
+        use crate::settings_panel::ModelChoice;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        edit::create(&path).unwrap();
+        let mut a = app();
+        a.config_path = Some(path.clone());
+        a.root = Some(PathBuf::from("/v"));
+        let _ = a.update(Message::Setting(Setting::Open));
+        // Every built-in model is offered, then Custom and Server.
+        let offered = ModelChoice::offered();
+        if cfg!(feature = "builtin-model") {
+            assert_eq!(offered.len(), blossom_semantic::Model::ALL.len() + 2);
+        }
+        let _ = a.update(Message::Setting(Setting::Model(ModelChoice::Custom)));
+        let _ = a.update(Message::Setting(Setting::CustomPath(
+            " ~/models/mine ".into(),
+        )));
+        let _ = a.update(Message::Setting(Setting::QueryPrefix("query: ".into())));
+        let _ = a.update(Message::Setting(Setting::ApplyCustom));
+        let c = Config::load(&path).unwrap().semantic;
+        assert_eq!(
+            (
+                c.model.as_deref(),
+                c.custom_path.as_deref(),
+                c.query_prefix.as_deref(),
+                c.passage_prefix
+            ),
+            (Some("custom"), Some("~/models/mine"), Some("query: "), None)
+        );
+        let _ = a.view();
+        assert_eq!(
+            ModelChoice::from_config(Some("english-base")),
+            Some(ModelChoice::Builtin(blossom_semantic::Model::EnglishBase))
+        );
     }
 
     #[test]
@@ -5329,6 +5541,43 @@ mod tests {
     }
 
     #[test]
+    fn arrows_walk_through_the_results() {
+        // S16 R5, R6.
+        let mut a = loaded("* one\n* two\n");
+        let _ = a.update(Message::ShowSearch);
+        let _ = a.update(Message::SearchInput("o".into()));
+        let d = doc("* one\n* two\n");
+        let notes: Vec<blossom_index::Note> =
+            blossom_index::records("a.org", &d, &Keywords::default(), 0)
+                .into_iter()
+                .map(blossom_index::Note::from)
+                .collect();
+        let _ = a.update(Message::Worker(Event::Search(Arc::new(SearchResults {
+            query: "o".into(),
+            notes,
+            ..SearchResults::default()
+        }))));
+        let sel = |a: &App| a.file.as_ref().unwrap().selected;
+        // Nothing shown yet: ↓ shows the first result.
+        a.file.as_mut().unwrap().selected = Selected::Nothing;
+        let _ = a.update(key(keyboard::key::Named::ArrowDown));
+        assert_eq!((a.view, sel(&a)), (View::Search, Selected::Heading(0)));
+        let _ = a.update(key(keyboard::key::Named::ArrowDown));
+        assert_eq!(sel(&a), Selected::Heading(1));
+        let _ = a.update(key(keyboard::key::Named::ArrowDown));
+        assert_eq!(sel(&a), Selected::Heading(0), "round the end");
+        let _ = a.update(key(keyboard::key::Named::ArrowUp));
+        assert_eq!(sel(&a), Selected::Heading(1));
+        let _ = a.view();
+        let _ = a.update(key(keyboard::key::Named::Escape));
+        assert_eq!(a.view, View::Files);
+        // Picking a file in the sidebar leaves search too.
+        let _ = a.update(Message::ShowSearch);
+        let _ = a.update(Message::SelectFile("a.org".into()));
+        assert_eq!(a.view, View::Files);
+    }
+
+    #[test]
     fn search_screen_keeps_only_current_results() {
         let mut a = loaded("* one\n");
         let _ = a.update(Message::ShowSearch);
@@ -5359,10 +5608,15 @@ mod tests {
         assert!(a.search.as_ref().unwrap().meaning);
         let _ = a.update(Message::Worker(Event::Meaning(meaning::Status::Ready)));
         assert_eq!(a.meaning, Some(meaning::Status::Ready));
-        // Opening a result switches to the file; the query stays.
+        // Opening a result keeps the results beside it (S16 R5); the
+        // query stays; ✕ goes back to the file's headings (R6).
         let _ = a.update(Message::OpenHeading("a.org".into(), 0));
-        assert_eq!(a.view, View::Files);
+        assert_eq!(a.view, View::Search);
+        assert_eq!(a.file.as_ref().unwrap().selected, Selected::Heading(0));
         assert_eq!(a.search_input, "one ");
+        let _ = a.view();
+        let _ = a.update(Message::CloseSearch);
+        assert_eq!(a.view, View::Files);
     }
 
     #[test]

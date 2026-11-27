@@ -1985,6 +1985,7 @@ about the milk run
                 server: Some(embed_server()),
                 server_model: Some("t".into()),
                 api_key_env: None,
+                ..SemanticConfig::default()
             },
         );
         by_meaning(&h, "something to eat");

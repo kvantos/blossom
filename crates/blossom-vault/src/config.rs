@@ -91,8 +91,17 @@ pub struct AppearanceConfig {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SemanticConfig {
-    /// `english` (default), `multilingual` or `server`.
+    /// `english` (default), `english-base`, `english-mini`,
+    /// `multilingual`, `multilingual-base`, `custom` or `server`.
     pub model: Option<String>,
+    /// For `custom`: the folder holding the model's `config.json`,
+    /// `tokenizer.json` and `model.safetensors`.
+    pub custom_path: Option<String>,
+    /// For `custom`: put before each search, as the model card says
+    /// (e.g. `query: `).
+    pub query_prefix: Option<String>,
+    /// For `custom`: put before each note's text (e.g. `passage: `).
+    pub passage_prefix: Option<String>,
     /// For `server`: an OpenAI-compatible API base, default
     /// `http://localhost:11434/v1` (Ollama).
     pub server: Option<String>,
@@ -407,6 +416,7 @@ mod tests {
                 server: Some("http://h/v1".into()),
                 server_model: Some("m".into()),
                 api_key_env: Some("KEY".into()),
+                ..SemanticConfig::default()
             }
         );
         assert_eq!(Config::default().semantic, SemanticConfig::default());

@@ -89,11 +89,14 @@ blsm capture Buy milk       # a new heading in inbox.org
 
 ### Search by meaning
 
-In the app, turn on **By meaning** on the search screen. It finds headings
-about the same thing even when they use other words. The first time, it
-offers to download a small English model (134 MB), then reads your notes
-once in the background. From the command line, `blsm search --semantic`
-does the same:
+Type in the search field at the top, then choose **Meaning** at the top of
+the results. It finds headings about the same thing even when they use other
+words; headings that contain your words come first, and notes that aren't
+close are left out. The results take the place of the headings list: click
+one (or use ↑ ↓) to read it on the right, and click a file in the sidebar or
+press Esc to go back. The first time, Blossom offers to download a small
+English model (134 MB), then reads your notes once in the background. From
+the command line, `blsm search --semantic` does the same:
 
 ```sh
 blsm search --semantic something to cook tonight
@@ -101,17 +104,87 @@ blsm search --semantic t.work how did the budget meeting go   # filters still na
 ```
 
 `blsm` downloads the model without asking. After the first time only new
-and changed headings are read, and a search takes a fraction of a second. Everything runs on your computer.
-For notes in other languages, or to use a model you already run, set it in
-`config.toml`:
+and changed headings are read, and a search takes a fraction of a second.
+Everything runs on your computer.
+
+#### Choosing a model
+
+**Settings → Search by meaning** lists the models, or set `model` under
+`[semantic]` in `config.toml`:
+
+| `model =` | Languages | Download | Notes |
+| --- | --- | --- | --- |
+| `"english"` | English | 134 MB | the default |
+| `"english-base"` | English | 439 MB | better results, slower |
+| `"english-mini"` | English | 91 MB | fastest, a little less exact |
+| `"multilingual"` | about 100 | 488 MB | |
+| `"multilingual-base"` | about 100 | 1.1 GB | better results, slower |
+| `"custom"` | | | a model folder of your own, see below |
+| `"server"` | | | Ollama or another OpenAI-compatible server |
+
+#### Installing a model by hand
+
+If Blossom can't download for you (no internet on that computer, a proxy),
+download the model's three files yourself and let Blossom check and copy
+them: **Settings → Search by meaning → Install from folder…**. Or copy them
+into the model's folder yourself; **Show folder** opens it. The folder is
+`~/.local/share/blossom/models/<id>/` on Linux and
+`~/Library/Application Support/blossom/models/<id>/` on macOS, where `<id>`
+is, for example, `bge-small-en-v1.5-5c38ec7` (Settings shows the exact
+one). For the default English model:
+
+```sh
+dir=~/.local/share/blossom/models/bge-small-en-v1.5-5c38ec7
+mkdir -p "$dir" && cd "$dir"
+base=https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a
+for f in config.json tokenizer.json model.safetensors; do curl -LO "$base/$f"; done
+```
+
+The files must come from the exact revision Blossom expects (Settings and
+the table in `crates/blossom-semantic/src/model.rs` give it); files from
+another revision are refused rather than mixed up.
+
+#### A model of your own
+
+Any sentence-embedding model built on **BERT** or **XLM-RoBERTa**, in
+safetensors format, works. To tell from its Hugging Face page:
+
+- *Files and versions* has `config.json`, `tokenizer.json` and
+  `model.safetensors` (a `pytorch_model.bin` alone isn't enough).
+- `config.json` says `"model_type": "bert"` or `"model_type": "xlm-roberta"`.
+  For example `BAAI/bge-small-en-v1.5` (bert) works;
+  `sentence-transformers/all-mpnet-base-v2` (mpnet) doesn't.
+- If there is a `1_Pooling/config.json`, keep it in the folder: it says how
+  the model makes one vector from a text (Blossom uses the average
+  otherwise).
+- The model card says whether searches and notes need a prefix. e5 models
+  want `query: ` and `passage: `; bge models want
+  `Represent this sentence for searching relevant passages: ` before
+  searches only; many need none.
+
+Download those files into a folder, then:
 
 ```toml
 [semantic]
-model = "multilingual"        # about 100 languages (488 MB)
-# or an OpenAI-compatible server, such as Ollama:
-# model = "server"
-# server = "http://localhost:11434/v1"
-# server_model = "nomic-embed-text"
+model = "custom"
+custom_path = "~/models/e5-large"
+query_prefix = "query: "
+passage_prefix = "passage: "
+```
+
+Blossom reads the notes again whenever the model's files change.
+
+#### Other models: a server
+
+For anything else (other architectures, large models, a GPU), run the model
+in [Ollama](https://ollama.com) (or LM Studio, llama.cpp's server, or any
+OpenAI-compatible embeddings API) and point Blossom at it:
+
+```toml
+[semantic]
+model = "server"
+server = "http://localhost:11434/v1"
+server_model = "nomic-embed-text"
 # api_key_env = "OPENAI_API_KEY"   # the variable that holds the key, if one is needed
 ```
 
