@@ -29,7 +29,7 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S10](10-settings-themes.md) | Config file, Settings panel, themes, fonts | Done | Phase 8, 9 |
 | [S11](11-release-quality.md) | Releases, packaging, fuzzing, reviews | Ongoing | Later, Review fixes |
 | [S12](12-message-log.md) | Message line and message log (replaces the notice bar) | Done | inbox 2026-11-27 |
-| [S13](13-items-across-files.md) | New items go to the chosen file; moving items between files | In progress | inbox 2026-11-27 |
+| [S13](13-items-across-files.md) | New items go to the chosen file; moving items between files | Done | inbox 2026-11-27 |
 | [S14](14-editor-toolbar-and-metadata.md) | Editor: toolbar, metadata in capture, date picker, tag chips | Done | inbox 2026-11-27 |
 | [S15](15-diagram-editor.md) | Diagram editor: colours, grid, zoom, pan, text on canvas | Done | inbox 2026-11-27 |
 | [S16](16-search-results-and-models.md) | Search by meaning: relevance, results view, more models | Done | inbox 2026-11-27 |
@@ -38,4 +38,4 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S19](19-context-menus.md) | Right-click menus on headings and files | Done | user 2026-11-27 |
 
 ## Suggested order for the drafts
-S13 first (a new item going to the wrong file is a bug; done apart from R10), then S12 (the other specs report through it), S14, S15, S16, and S17 alongside them (its scripted walkthroughs also test the others).
+S13 first (a new item going to the wrong file is a bug; done), then S12 (the other specs report through it), S14, S15, S16, and S17 alongside them (its scripted walkthroughs also test the others).

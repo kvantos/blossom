@@ -2097,6 +2097,18 @@ impl App {
     }
 
     /// Heading `i` of the open file.
+    /// The heading of the open file a release now drops `d` under (S13
+    /// R10): over a heading that isn't `d`'s own or in its subtree, and not
+    /// over a file (a file wins).
+    fn drop_under(&self, d: &Drag) -> Option<HeadingRef> {
+        if self.hover_file.is_some() {
+            return None;
+        }
+        let f = self.file.as_ref().filter(|f| f.path == d.heading.path)?;
+        let own = f.doc.as_ref()?.descendants(d.heading.index);
+        self.heading_ref(d.under(self.hover_heading, &own)?)
+    }
+
     fn heading_ref(&self, i: usize) -> Option<HeadingRef> {
         let f = self.file.as_ref()?;
         let h = f.doc.as_ref()?.heading(i)?;
@@ -2829,6 +2841,13 @@ impl App {
                         heading: d.heading,
                         file,
                         under: None,
+                    });
+                } else if let Some(under) = self.drop_under(&d) {
+                    let file = d.heading.path.clone();
+                    self.run(Op::Refile {
+                        heading: d.heading,
+                        file,
+                        under: Some(under),
                     });
                 }
             }
@@ -4006,9 +4025,15 @@ impl App {
             .and_then(|d| Some((d, d.at?)))
         {
             Some((d, at)) => container(
-                container(text(d.heading.title.as_str()).size(13))
-                    .padding([3, 8])
-                    .style(style::modal),
+                container(
+                    text(match self.drop_under(d) {
+                        Some(t) => format!("{} → under {}", d.heading.title, t.title),
+                        None => d.heading.title.clone(),
+                    })
+                    .size(13),
+                )
+                .padding([3, 8])
+                .style(style::modal),
             )
             .padding(iced::Padding {
                 top: at.y + 10.0,
@@ -4466,40 +4491,21 @@ impl App {
         }
         // The outline keeps the app's font; the chosen fonts are the note's.
         let ink = self.ink().ui();
+        let drop_under = self
+            .drag
+            .as_ref()
+            .and_then(|d| self.drop_under(d))
+            .map(|h| h.index);
         for r in outline::rows(doc, &f.folded) {
             let Some(h) = doc.heading(r.index) else {
                 continue;
             };
-            // A 16 px chevron in a 20 px target (S04 R9, UX review F5).
-            let toggle: Element<'_, Message> = if r.has_children {
-                with_hint(
-                    button(icons::view(
-                        if r.folded {
-                            &icons::CHEVRON_RIGHT
-                        } else {
-                            &icons::CHEVRON_DOWN
-                        },
-                        16.0,
-                        false,
-                    ))
-                    .on_press(Message::ToggleFold(r.index))
-                    .padding(2)
-                    .style(button::text)
-                    .width(20)
-                    .height(20),
-                    if r.folded {
-                        "Show what is under this heading"
-                    } else {
-                        "Hide what is under this heading"
-                    },
-                )
-            } else {
-                space::horizontal().width(20).into()
-            };
+            let toggle = fold_toggle(&r);
             let title_spans = f.titles.get(r.index).map_or(&[][..], Vec::as_slice);
             let line = heading_line(h, title_spans, doc, self.today, ink);
             let selected = f.selected == Selected::Heading(r.index);
             let i = r.index;
+            let drop_here = drop_under == Some(i);
             items.push(
                 mouse_area(row![
                     space::horizontal().width(depth_width(r.depth)),
@@ -4508,7 +4514,13 @@ impl App {
                         .on_press(Message::Select(Selected::Heading(i)))
                         .width(Fill)
                         .padding([4, 6])
-                        .style(style::row(selected)),
+                        .style(move |theme, status| {
+                            if drop_here {
+                                style::drop_target(theme, status)
+                            } else {
+                                style::row(selected)(theme, status)
+                            }
+                        }),
                 ])
                 .on_enter(Message::HoverHeading(i, true))
                 .on_exit(Message::HoverHeading(i, false))
@@ -5333,6 +5345,36 @@ fn open_externally(target: &str) -> std::io::Result<()> {
         .map(|mut child| {
             std::thread::spawn(move || drop(child.wait()));
         })
+}
+
+/// A heading's fold button: a 16 px chevron in a 20 px target (S04 R9,
+/// UX review F5), or a gap the same width.
+fn fold_toggle<'a>(r: &outline::Row) -> Element<'a, Message> {
+    if r.has_children {
+        with_hint(
+            button(icons::view(
+                if r.folded {
+                    &icons::CHEVRON_RIGHT
+                } else {
+                    &icons::CHEVRON_DOWN
+                },
+                16.0,
+                false,
+            ))
+            .on_press(Message::ToggleFold(r.index))
+            .padding(2)
+            .style(button::text)
+            .width(20)
+            .height(20),
+            if r.folded {
+                "Show what is under this heading"
+            } else {
+                "Hide what is under this heading"
+            },
+        )
+    } else {
+        space::horizontal().width(20).into()
+    }
 }
 
 #[cfg(test)]
@@ -6313,6 +6355,56 @@ mod tests {
         let _ = a.update(Message::StartEditing);
         let _ = a.update(Message::Pointer(Pointer::Pressed));
         assert!(a.drag.is_none());
+    }
+
+    #[test]
+    fn dragging_a_heading_onto_a_heading_nests_it() {
+        // S13 R10.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* one\n** child\n* two\n* three\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let moves = |sent: &crate::worker::Recorder| -> Vec<(usize, String, usize)> {
+            sent.take()
+                .into_iter()
+                .filter_map(|r| match r {
+                    Request::Run(Op::Refile {
+                        heading,
+                        file,
+                        under: Some(u),
+                    }) => Some((heading.index, file, u.index)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let at = |y: f32| Message::Pointer(Pointer::Moved(iced::Point::new(5.0, y)));
+        let drag_from = |a: &mut App, i: usize| {
+            let _ = a.update(Message::HoverHeading(i, true));
+            let _ = a.update(Message::Pointer(Pointer::Pressed));
+            let _ = a.update(at(0.0));
+            let _ = a.update(at(20.0));
+            let _ = a.update(Message::HoverHeading(i, false));
+        };
+        // "one" (with its child) onto "three": under it, in the same file.
+        drag_from(&mut a, 0);
+        let _ = a.update(Message::HoverHeading(3, true));
+        let _ = a.view();
+        let _ = a.update(Message::Pointer(Pointer::Released));
+        assert_eq!(moves(&sent), [(0, "a.org".to_string(), 3)]);
+        let _ = a.update(Message::HoverHeading(3, false));
+        // Onto its own child, or itself: nothing.
+        for own in [1, 0] {
+            drag_from(&mut a, 0);
+            let _ = a.update(Message::HoverHeading(own, true));
+            let _ = a.update(Message::Pointer(Pointer::Released));
+            let _ = a.update(Message::HoverHeading(own, false));
+            assert_eq!(moves(&sent), Vec::new());
+        }
+        // A file under the pointer wins over a heading.
+        drag_from(&mut a, 2);
+        let _ = a.update(Message::HoverHeading(3, true));
+        let _ = a.update(Message::HoverFile("b.org".into(), true));
+        let _ = a.update(Message::Pointer(Pointer::Released));
+        assert_eq!(moves(&sent), Vec::new());
     }
 
     #[test]

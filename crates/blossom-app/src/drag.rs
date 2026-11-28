@@ -1,9 +1,11 @@
 //! Dragging a heading from the outline onto a file in the sidebar moves it
-//! there (spec S13 R6–R9). iced has no drag and drop between widgets, so
+//! there (spec S13 R6–R9); onto another heading, under that one (R10). iced has no drag and drop between widgets, so
 //! the app tracks it: rows report the pointer entering and leaving them,
 //! a window-wide listener reports presses, releases and (only while a drag
 //! may start) moves. A press on a heading arms a drag; it starts once the
 //! pointer has moved [`THRESHOLD`] away, so a click still just selects.
+
+use std::ops::Range;
 
 use iced::Point;
 
@@ -65,6 +67,14 @@ impl Drag {
     pub fn target<'a>(&self, hovered: Option<&'a str>) -> Option<&'a str> {
         hovered.filter(|f| self.active && *f != self.heading.path)
     }
+
+    /// The heading of the same file a release over heading `hovered` moves
+    /// this one under: none unless dragging, and never the heading itself
+    /// or one in its `own_subtree` (its descendants, R10).
+    #[must_use]
+    pub fn under(&self, hovered: Option<usize>, own_subtree: &Range<usize>) -> Option<usize> {
+        hovered.filter(|&i| self.active && i != self.heading.index && !own_subtree.contains(&i))
+    }
 }
 
 /// Keeps `hovered` in step with a row's enter (`inside`) or leave message.
@@ -101,6 +111,18 @@ mod tests {
         assert_eq!(d.target(Some("b.org")), Some("b.org"));
         assert_eq!(d.target(Some("a.org")), None);
         assert_eq!(d.target(None), None);
+    }
+
+    #[test]
+    fn drops_under_another_heading_only() {
+        let mut d = Drag::armed(heading());
+        assert_eq!(d.under(Some(3), &(1..3)), None, "a click isn't a drag");
+        d.moved(Point::new(0.0, 0.0));
+        d.moved(Point::new(0.0, 8.0));
+        assert_eq!(d.under(Some(3), &(1..3)), Some(3));
+        assert_eq!(d.under(Some(0), &(1..3)), None, "itself");
+        assert_eq!(d.under(Some(2), &(1..3)), None, "under itself");
+        assert_eq!(d.under(None, &(1..3)), None);
     }
 
     #[test]
