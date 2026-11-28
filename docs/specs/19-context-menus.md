@@ -1,6 +1,6 @@
 # S19 Right-click menus
 
-Status: **Done; review fixes open** (user, 2026-11-27; built 2026-11-28). From [S17](17-ux-review.md) R15.
+Status: **Done** (user, 2026-11-27; built 2026-11-28). From [S17](17-ux-review.md) R15.
 
 ## Goal
 The actions for a heading or a file are where the pointer already is: right-click it. Files can be renamed, moved and deleted without another program.
@@ -29,7 +29,7 @@ The actions for a heading or a file are where the pointer already is: right-clic
 - [x] `Vault::trash_file` with the `trash` crate (freedesktop feature only) → R4
 - [x] Items greyed out with the reason while the file has unsaved or conflicting edits → R6
 - [x] Tests: `menu::tests`, vault `files_rename_and_come_back`, `a_removed_file_is_written_back_by_undo`, the ignored `trash_file_uses_the_system_trash` (run once with HOME and XDG_DATA_HOME in a scratch folder: passed), app `right_click_menus_on_headings`, `right_click_menus_on_files`. Screenshot hook `BLOSSOM_SCREENSHOT_MENU=heading|file`.
-- [ ] UX review fix → R7
+- [x] UX review fixes (2026-11-28) → R7
 
 ## As built (2026-11-28)
 - `ops::Change` gained `removed`: the operation removed the file (renamed it away, or trashed it). Undo writes `before` back, and only if nothing has taken that path since. Undoing a trash writes the text back; the copy stays in the trash.

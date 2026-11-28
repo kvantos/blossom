@@ -1313,33 +1313,57 @@ fn text_box(ed: &DiagramEditor) -> Widget<'_, Message> {
         .into()
 }
 
-/// The editor: toolbar and canvas.
+/// The colour dots: each named in its hint, the chosen one with a check
+/// mark (S15 R10, UX review F14).
+fn colour_dots(ed: &DiagramEditor) -> Widget<'_, Message> {
+    let on = Message::Diagram;
+    // Each dot named in its hint; the chosen one has a check mark (S15
+    // R10, UX review F14).
+    let names = ["Black", "Red", "Blue", "Green", "Orange"];
+    row(COLORS.iter().enumerate().map(|(i, c)| {
+        let color = rgb(c);
+        let chosen = ed.color == i;
+        let mark: Widget<'_, Message> = if chosen {
+            text("✓")
+                .size(12)
+                .color(Color::WHITE)
+                .width(16)
+                .height(16)
+                .center()
+                .into()
+        } else {
+            space::horizontal().width(16).height(16).into()
+        };
+        let name = names.get(i).copied().unwrap_or("Colour");
+        crate::app::with_hint(
+            button(mark)
+                .on_press(on(Edit::Color(i)))
+                .padding(0)
+                .style(move |_t: &Theme, _s| button::Style {
+                    background: Some(color.into()),
+                    border: iced::Border {
+                        radius: 9.0.into(),
+                        width: if chosen { 3.0 } else { 1.0 },
+                        color: if chosen {
+                            Color::from_rgb8(0x88, 0x88, 0x88)
+                        } else {
+                            Color::WHITE
+                        },
+                    },
+                    ..button::Style::default()
+                }),
+            format!("{name}: new shapes, and the selected one"),
+        )
+    }))
+    .spacing(6)
+    .align_y(iced::Center)
+    .into()
+}
+
 /// The second toolbar row: colours, history, snap, zoom and the text hint.
 fn controls(ed: &DiagramEditor) -> Widget<'_, Message> {
     let on = Message::Diagram;
-    let colors = row(COLORS.iter().enumerate().map(|(i, c)| {
-        let color = rgb(c);
-        let chosen = ed.color == i;
-        button(space::horizontal().width(16).height(16))
-            .on_press(on(Edit::Color(i)))
-            .padding(0)
-            .style(move |_t: &Theme, _s| button::Style {
-                background: Some(color.into()),
-                border: iced::Border {
-                    radius: 9.0.into(),
-                    width: if chosen { 3.0 } else { 1.0 },
-                    color: if chosen {
-                        Color::from_rgb8(0x88, 0x88, 0x88)
-                    } else {
-                        Color::WHITE
-                    },
-                },
-                ..button::Style::default()
-            })
-            .into()
-    }))
-    .spacing(6)
-    .align_y(iced::Center);
+    let colors = colour_dots(ed);
     let (undo, redo) = ed.history();
     let small = |label: &'static str, msg: Option<Message>| {
         button(text(label).size(13))
@@ -1385,9 +1409,25 @@ fn controls(ed: &DiagramEditor) -> Widget<'_, Message> {
     .align_y(iced::Center);
     let mut second = row![
         colors,
-        small("Undo", undo.then(|| on(Edit::Undo))),
-        small("Redo", redo.then(|| on(Edit::Redo))),
-        small("Delete", ed.selected.is_some().then(|| on(Edit::Delete))),
+        // The same icon buttons as the note's toolbar (S15 R9, UX review F13).
+        crate::app::icon_action(
+            &crate::icons::UNDO,
+            "Undo",
+            format!("Undo the last change to the drawing ({})", key("Z")),
+            undo.then(|| on(Edit::Undo)),
+        ),
+        crate::app::icon_action(
+            &crate::icons::REDO,
+            "Redo",
+            format!("Redo ({})", crate::keys::shortcut(true, "Z")),
+            redo.then(|| on(Edit::Redo)),
+        ),
+        crate::app::icon_action(
+            &crate::icons::TRASH,
+            "Delete",
+            "Delete the selected shape and its label (Delete)".to_string(),
+            ed.selected.is_some().then(|| on(Edit::Delete)),
+        ),
         hint(
             snap,
             "Shapes and points snap to a 10-unit grid, shown as dots".to_string()

@@ -68,6 +68,9 @@ pub struct Item {
     pub message: Option<Message>,
     /// The hover hint: what it does, or why it can't (R6).
     pub hint: String,
+    /// It destroys something (Delete): set apart by a divider and drawn in
+    /// the danger colour (R7, UX review F22).
+    pub danger: bool,
 }
 
 /// The next enabled item from `pick`, `forward` or back, round the ends.
@@ -93,19 +96,30 @@ pub fn step(items: &[Item], pick: Option<usize>, forward: bool) -> Option<usize>
 
 /// The menu, placed at its corner.
 pub fn view<'a>(m: &ContextMenu, items: Vec<Item>) -> Element<'a, Message> {
-    let lines = items.into_iter().enumerate().map(|(i, item)| {
+    let mut lines: Vec<Element<'a, Message>> = Vec::new();
+    for (i, item) in items.into_iter().enumerate() {
         let chosen = m.pick == Some(i);
-        with_hint(
-            button(text(item.label).size(13))
+        if item.danger {
+            lines.push(iced::widget::rule::horizontal(1).into());
+        }
+        let danger = item.danger;
+        let label = text(item.label)
+            .size(13)
+            .style(move |theme: &iced::Theme| text::Style {
+                color: danger.then(|| theme.palette().danger),
+            });
+        lines.push(with_hint(
+            button(label)
                 .on_press_maybe(item.message.map(|msg| Message::MenuChoose(Box::new(msg))))
                 .width(190)
                 .padding([4, 10])
                 .style(style::row(chosen)),
             item.hint,
-        )
-    });
+        ));
+    }
     let menu = mouse_area(
-        container(Column::with_children(lines).spacing(1))
+        // A fixed width: the divider before Delete would stretch it otherwise.
+        container(Column::with_children(lines).spacing(1).width(190))
             .padding(4)
             .style(style::modal),
     )
@@ -129,6 +143,7 @@ mod tests {
             label: "x",
             message: on.then_some(Message::Undo),
             hint: String::new(),
+            danger: false,
         }
     }
 

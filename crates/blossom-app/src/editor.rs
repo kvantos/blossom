@@ -96,6 +96,8 @@ pub fn format(mark: &Mark, theme: &Theme) -> Format<Font> {
     };
     let (color, font): (Option<Color>, Option<Font>) = match kind {
         Kind::Heading(level) => (Some(heading_color(theme, *level)), Some(bold)),
+        // Faint, so a heading reads as its words (S14 R15, UX review F19).
+        Kind::Stars => (Some(p.text.scale_alpha(0.3)), None),
         Kind::Todo => (Some(p.primary), Some(bold)),
         Kind::Done => (Some(p.success), Some(bold)),
         Kind::Priority => (Some(p.warning), Some(bold)),
@@ -485,7 +487,7 @@ mod tests {
             .map(|l| h.highlight_line(l).map(|(_, m)| m.kind).collect())
             .collect();
         assert_eq!(all[1], [Kind::Block]);
-        assert_eq!(all[3][1], Kind::Todo);
+        assert_eq!(all[3][..3], [Kind::Stars, Kind::Heading(1), Kind::Todo]);
         // Line 1 changed: highlighting resumes there with the block state.
         h.change_line(1);
         assert_eq!(h.current_line(), 1);

@@ -1,6 +1,6 @@
 # S14 Editor: toolbar, metadata in capture, date picker, tag chips
 
-Status: **Done; review fixes open** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S05](05-editor.md) and [S07](07-capture-refile-archive.md).
+Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S05](05-editor.md) and [S07](07-capture-refile-archive.md).
 
 ## Goal
 Editing and capturing look and work the same, the buttons say what they do, and dates and tags are picked instead of typed from memory.
@@ -29,7 +29,7 @@ Editing and capturing look and work the same, the buttons say what they do, and 
 ### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
 - R13 *(UX review F1)* Date fields show dates in words (`Sat 28 Nov 2026`, with the time when set); typing org syntax, `today`, `+3d` keeps working.
 - R14 *(UX review F2)* The keyword and priority pickers are labelled "Status" and "Priority", and "None" replaces `—`.
-- R15 *(UX review F19)* A new capture entry doesn't start with a bare `*`: the first line's star is hidden while the level picker shows its level.
+- R15 *(UX review F19; changed 2026-11-28: iced's editor can't hide characters)* A heading's leading stars are drawn faint in the editors, as Emacs's `org-hide-leading-stars` does, so a new capture entry doesn't start with a stark `*`.
 
 ## Design
 - Icons: new outline SVGs in `icons.rs` (same style as the diagram tools, S08). Button builder `icon_button(icon, label, hint, msg)` shared by the read view, the formatting toolbar and the diagram editor.
@@ -46,7 +46,7 @@ Editing and capturing look and work the same, the buttons say what they do, and 
 - [x] Tag chips with ×, suggestions from the folder's tags (`worker::Event::Tags`), refused characters with a hint → R10–R12
 - [x] Tests: `format::tests::heading_levels`, `meta::tests` (typing tags, suggestions, picker steps and repeaters), app tests (chips and suggestions, date picker, capture's panel, metadata panel). Screenshot hook `BLOSSOM_SCREENSHOT_PICKER=1`.
 - [x] UX review fixes (2026-11-28) → R13, R14
-- [ ] UX review fixes → R15
+- [x] UX review fixes (2026-11-28) → R15
 
 ## As built (2026-11-28)
 - `meta.rs` holds the panel (`Panel`, `Inputs`, `DatePicker`, `PickerMsg`); the read view, the section editor and capture all use it. Its edits go through `App::edit_heading`, which sends them to capture's entry while capture is open, else to the open file's heading.

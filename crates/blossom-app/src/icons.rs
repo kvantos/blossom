@@ -94,6 +94,10 @@ icon!(
     r##"<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>"##
 );
 icon!(
+    TRASH,
+    r##"<path d="M4 6.5h16M9 6.5V4.5h6v2M6.5 6.5l1 13h9l1-13M10 10.5v6M14 10.5v6"/>"##
+);
+icon!(
     EDIT,
     r##"<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>"##
 );

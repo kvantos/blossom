@@ -1,6 +1,6 @@
 # S04 App shell: window, top bar, sidebar, startup, quit
 
-Status: **Done; review fixes open** (0.1.0–0.3.0).
+Status: **Done** (0.1.0–0.3.0).
 
 ## Goal
 The `blossom` window: a top bar of icons, a sidebar listing the `.org` files, the open file in the main area, and a background worker that owns the vault so the window never freezes.
@@ -32,7 +32,7 @@ The `blossom` window: a top bar of icons, a sidebar listing the `.org` files, th
 
 - [x] Quit saves everything (user 2026-11-27): Ctrl+Q (Linux) and ⌘Q quit through the close button's path; macOS's Quit menu item, which ends the process without telling the app, is covered by an exit hook.
 - [x] UX review fixes (2026-11-28) → R8, R9, R10, R11
-- [ ] UX review fixes → R12
+- [x] UX review fixes (2026-11-28) → R12
 
 ## Design
 

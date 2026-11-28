@@ -1,6 +1,6 @@
 # S15 Diagram editor: colours, grid, zoom, pan, text on the canvas
 
-Status: **Done; review fixes open** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S08](08-images-diagrams.md).
+Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S08](08-images-diagrams.md).
 
 ## Goal
 The diagram editor is readable in every theme and works like other drawing tools: text typed on the canvas, panning by dragging, a visible grid.
@@ -34,7 +34,7 @@ The diagram editor is readable in every theme and works like other drawing tools
 - [x] Markdown in `|md … |` blocks on the canvas and in the SVG (`md.rs`) → R7
 - [x] Tests: `draw::tests::{text_is_typed_on_the_canvas, zoom_to_fit_and_back}`, `md::tests`, `excalidraw::tests::markdown_blocks_become_styled_svg`, the contrast test; checked by screenshot (light and dark) and by the generated SVG.
 - [x] UX review fixes (2026-11-28) → R8
-- [ ] UX review fixes → R9, R10
+- [x] UX review fixes (2026-11-28) → R9, R10
 
 ## As built (2026-11-28)
 - The grid dots existed already but every 20 units; now every 10 as the spec says. "Fit" used to only reset the zoom; Zoom to fit now fits the drawing into the canvas (never above 100 %), using the canvas size remembered at the last draw.

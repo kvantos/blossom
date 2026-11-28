@@ -169,7 +169,7 @@ fn picture<'a, M: Clone + 'a>(
     .align_y(iced::Center);
     let mut col = column![].spacing(2).max_width(MAX_IMAGE_WIDTH);
     if let Some(s) = shown {
-        col = col.push(container(s).padding(1).style(style::picture));
+        col = col.push(container(s).padding(6).style(style::picture));
     }
     col.push(caption).into()
 }

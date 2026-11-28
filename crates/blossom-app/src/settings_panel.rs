@@ -38,6 +38,41 @@ pub enum Section {
 }
 
 impl Section {
+    /// Where the section's settings live in `config.toml`, to put them
+    /// back to their defaults; `None` for Notes folder (no default).
+    #[must_use]
+    pub fn keys(self) -> Option<(&'static str, &'static [&'static str])> {
+        match self {
+            Section::Appearance => Some((
+                "appearance",
+                &[
+                    "colours",
+                    "mode",
+                    "read_font",
+                    "read_size",
+                    "editor_font",
+                    "editor_size",
+                    "top_bar_labels",
+                ],
+            )),
+            Section::Editor => Some(("editor", &["emacs_keys"])),
+            Section::Agenda => Some(("agenda", &["week_start", "working_hours", "time_zones"])),
+            Section::Search => Some((
+                "semantic",
+                &[
+                    "model",
+                    "server",
+                    "server_model",
+                    "api_key_env",
+                    "custom_path",
+                    "query_prefix",
+                    "passage_prefix",
+                ],
+            )),
+            Section::Notes => None,
+        }
+    }
+
     /// Every section, in the order the panel lists them.
     pub const ALL: [Section; 5] = [
         Section::Appearance,
@@ -47,7 +82,7 @@ impl Section {
         Section::Search,
     ];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
             Section::Editor => "Editor",
@@ -206,6 +241,23 @@ pub enum Setting {
     Installed(Result<String, String>),
     /// Open the model's folder in the file manager.
     ShowModelFolder,
+    /// Put the shown section back to its defaults (S10 R9).
+    Reset(Section),
+}
+
+/// "Reset to defaults" for the shown section; nothing for Notes folder
+/// (S10 R9, UX review F16).
+fn reset<'a>(section: Section) -> Element<'a, Message> {
+    if section.keys().is_none() {
+        return iced::widget::space::horizontal().width(0).into();
+    }
+    crate::app::with_hint(
+        button(text("Reset to defaults").size(13))
+            .on_press(send(Setting::Reset(section)))
+            .padding([3, 10])
+            .style(crate::style::outline),
+        "Put this section's settings back as they were at first (the settings file keeps them as comments)",
+    )
 }
 
 /// An hour of the day for the working hours, shown as `08:00`.
@@ -260,6 +312,9 @@ pub struct SearchState<'a> {
 
 /// Everything the panel shows.
 pub struct View<'a> {
+    /// The body's height: most of the window, so a section rarely
+    /// scrolls (S10 R8, UX review F15).
+    pub body_height: f32,
     /// The open panel.
     pub panel: &'a Panel,
     /// The appearance choices.
@@ -306,9 +361,10 @@ pub fn view(v: View<'_>) -> Element<'_, Message> {
                 scrollable(container(body).padding([0, 12])).height(Fill),
             ]
             .spacing(12)
-            .height(400),
+            .height(v.body_height),
             row![
                 text("Esc closes").size(12).style(dim).width(Fill),
+                reset(v.panel.section),
                 button(text("Close").size(13))
                     .on_press(send(Setting::Close))
                     .padding([3, 10]),
@@ -328,6 +384,56 @@ fn heading(label: &str) -> Element<'_, Message> {
 }
 
 /// Colours, light/dark and fonts.
+/// The colour choices, each with a swatch of its light and dark look
+/// (S10 R10, UX review F17).
+fn colour_choices<'a>(s: &Settings) -> [Element<'a, Message>; 3] {
+    // Each with a swatch of its light and dark look: background, text and
+    // accent (S10 R10, UX review F17).
+    Colours::ALL.map(|c| {
+        let swatch = |mode: iced::theme::Mode| {
+            let p = crate::style::theme(c, mode).palette();
+            container(
+                row![
+                    container(iced::widget::space::horizontal().width(8).height(12)).style(
+                        move |_: &iced::Theme| container::Style {
+                            background: Some(p.text.into()),
+                            ..container::Style::default()
+                        }
+                    ),
+                    container(iced::widget::space::horizontal().width(8).height(12)).style(
+                        move |_: &iced::Theme| container::Style {
+                            background: Some(p.primary.into()),
+                            ..container::Style::default()
+                        }
+                    ),
+                ]
+                .spacing(3),
+            )
+            .padding([3, 5])
+            .style(move |_: &iced::Theme| container::Style {
+                background: Some(p.background.into()),
+                border: iced::Border {
+                    radius: 3.0.into(),
+                    width: 1.0,
+                    color: p.text.scale_alpha(0.25),
+                },
+                ..container::Style::default()
+            })
+        };
+        row![
+            radio(c.label(), c, Some(s.colours), |c| send(Setting::Colours(c)))
+                .size(16)
+                .text_size(14)
+                .width(170),
+            swatch(iced::theme::Mode::Light),
+            swatch(iced::theme::Mode::Dark),
+        ]
+        .spacing(6)
+        .align_y(iced::Center)
+        .into()
+    })
+}
+
 fn appearance<'a>(s: &'a Settings, installed: Option<&Installed>) -> Element<'a, Message> {
     let read = Choice(s.read_font.clone());
     let edit = Choice(s.editor_font.clone());
@@ -356,12 +462,7 @@ fn appearance<'a>(s: &'a Settings, installed: Option<&Installed>) -> Element<'a,
         .spacing(8)
         .align_y(iced::Center)
     };
-    let colours = Colours::ALL.map(|c| {
-        radio(c.label(), c, Some(s.colours), |c| send(Setting::Colours(c)))
-            .size(16)
-            .text_size(14)
-            .into()
-    });
+    let colours = colour_choices(s);
     let modes = ModeChoice::ALL.map(|m| {
         radio(m.label(), m, Some(s.mode), |m| send(Setting::Mode(m)))
             .size(16)

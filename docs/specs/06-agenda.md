@@ -1,6 +1,6 @@
 # S06 Agenda
 
-Status: **Done; review fixes open** (0.2.0–0.3.0); R8 added and built 2026-11-27. Layout sketch: [`docs/agenda-sketch.html`](../agenda-sketch.html).
+Status: **Done** (0.2.0–0.3.0); R8 added and built 2026-11-27. Layout sketch: [`docs/agenda-sketch.html`](../agenda-sketch.html).
 
 ## Goal
 See what is planned: an "Ongoing" timeline for things with a start and an end, and a calendar (Week, Month, Quarter, Year) for one-day items.
@@ -37,7 +37,7 @@ See what is planned: an "Ongoing" timeline for things with a start and an end, a
 - [x] Agenda details left from the sketch (user 2026-11-27): week ticks on the Quarter timeline (month labels kept), quarter lines in Year, a flag at a DEADLINE on the bar's end.
 - [x] Agenda keyboard (user 2026-11-27): Tab / Shift+Tab and ↑ ↓ move a highlight through the items (timeline bars, then the calendar day by day); Enter shows the item's card, Enter again opens the heading; Esc hides the card, a second Esc clears the highlight.
 - [x] UX review fixes (2026-11-28) → R9
-- [ ] UX review fixes → R10
+- [x] UX review fixes (2026-11-28) → R10
 
 ## Design
 

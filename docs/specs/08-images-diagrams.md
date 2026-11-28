@@ -1,6 +1,6 @@
 # S08 Images and diagrams
 
-Status: **Done; review fixes open** (0.1.0–0.3.0). Follow-up work: [S15](15-diagram-editor.md).
+Status: **Done** (0.1.0–0.3.0). Follow-up work: [S15](15-diagram-editor.md).
 
 ## Goal
 Show linked images inline, attach pasted or dropped files, and draw diagrams that stay readable everywhere (Excalidraw source + generated SVG).
@@ -20,7 +20,7 @@ Show linked images inline, attach pasted or dropped files, and draw diagrams tha
 - [x] Diagram canvas (pen, line, arrow, rect, ellipse, text, select/move, delete, undo, snap); SVG with JSON `<metadata>`.
 
 - [x] Diagram editor: an icon beside each tool's name (user 2026-11-27).
-- [ ] UX review fix → R5
+- [x] UX review fixes (2026-11-28) → R5
 
 ## Design
 

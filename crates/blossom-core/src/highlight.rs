@@ -14,8 +14,12 @@ use crate::timestamp::Timestamp;
 /// What a run of text is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A heading line's stars and title, with its level (1 for `*`).
+    /// A heading line's title (and the spaces in it), with its level (1
+    /// for `*`).
     Heading(usize),
+    /// A heading's leading stars, which editors may draw faint, as Emacs's
+    /// `org-hide-leading-stars` does.
+    Stars,
     /// A not-done TODO keyword.
     Todo,
     /// A done-type keyword.
@@ -154,6 +158,7 @@ fn heading_level(line: &str) -> Option<usize> {
 
 fn heading(line: &str, level: usize, keywords: &Keywords, paint: &mut Paint) {
     paint.set(0..line.len(), Kind::Heading(level));
+    paint.set(0..level, Kind::Stars);
     let mut pos = level;
     let mut rest_start = skip_space(line, pos);
     // The keyword: the first word, when configured.
@@ -394,7 +399,8 @@ mod tests {
         assert_eq!(
             r[0],
             [
-                s("** ", Kind::Heading(2)),
+                s("**", Kind::Stars),
+                s(" ", Kind::Heading(2)),
                 s("TODO", Kind::Todo),
                 s(" ", Kind::Heading(2)),
                 s("[#A]", Kind::Priority),
@@ -405,7 +411,7 @@ mod tests {
             ]
         );
         let r = runs("* DONE x\n*bold* not a heading\n*");
-        assert_eq!(r[0][1], s("DONE", Kind::Done));
+        assert_eq!(r[0][2], s("DONE", Kind::Done));
         assert_eq!(r[1], [s("*bold*", Kind::Bold)]);
         assert_eq!(r[2], []);
     }

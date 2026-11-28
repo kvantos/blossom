@@ -471,14 +471,20 @@ fn bar<'a>(
         label.push_str("‹ ");
     }
     label.push_str(&super::plain_title(&s.note.record.title));
-    let mut line = row![text(label).size(12).wrapping(text::Wrapping::None)]
-        .spacing(6)
-        .padding([0, 8])
-        .height(Fill)
-        .align_y(iced::Center);
+    // The title gives way to the cut end's mark, which always shows: a
+    // bar that runs on past the days shown says so (S06 R10, UX review F11).
+    let mut line = row![
+        container(text(label).size(12).wrapping(text::Wrapping::None))
+            .width(Fill)
+            .clip(true)
+    ]
+    .spacing(6)
+    .padding([0, 8])
+    .height(Fill)
+    .align_y(iced::Center);
     if clipped_right {
-        line = line.push(space::horizontal()).push(
-            text(format!("ends {}", s.end.format("%-d %b")))
+        line = line.push(
+            text(format!("ends {} ›", s.end.format("%-d %b")))
                 .size(11)
                 .style(dim)
                 .wrapping(text::Wrapping::None),

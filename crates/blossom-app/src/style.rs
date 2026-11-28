@@ -399,11 +399,16 @@ pub fn canvas_frame(theme: &Theme) -> container::Style {
 
 /// The frame around an inline image.
 pub fn picture(theme: &Theme) -> container::Style {
+    // A mat in the theme's own colour, so a white drawing sits in a frame
+    // instead of being a bare white block on a dark page (S08 R5, UX
+    // review F21).
+    let weak = theme.extended_palette().background.weak.color;
     container::Style {
+        background: Some(Background::Color(weak)),
         border: Border {
-            radius: 4.0.into(),
+            radius: 6.0.into(),
             width: 1.0,
-            color: theme.extended_palette().background.weak.color,
+            color: weak,
         },
         ..container::Style::default()
     }

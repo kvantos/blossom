@@ -670,6 +670,10 @@ impl App {
                 self.send(Request::DownloadModel);
                 return Task::none();
             }
+            Setting::Reset(section) => {
+                self.reset_section(section);
+                return Task::none();
+            }
             m @ (Setting::Server(_)
             | Setting::ServerModel(_)
             | Setting::ApplyServer
@@ -725,6 +729,22 @@ impl App {
         match edit::apply(path, changes) {
             Ok(()) => self.reload_config(),
             Err(e) => self.say(format!("Couldn't save the setting: {e}")),
+        }
+    }
+
+    /// Puts a Settings section back to its defaults: its keys are
+    /// commented out, so the file shows the defaults again (S10 R9).
+    fn reset_section(&mut self, section: settings_panel::Section) {
+        if let Some((table, keys)) = section.keys() {
+            let changes: Vec<edit::Change> = keys
+                .iter()
+                .map(|k| edit::Change::unset(Some(table), k))
+                .collect();
+            self.write_config(&changes);
+            self.say(format!(
+                "{} settings are back to their defaults",
+                section.label()
+            ));
         }
     }
 
@@ -831,7 +851,12 @@ impl App {
             .and_then(ModelChoice::builtin)
             .zip(data_dir)
             .is_some_and(|(m, dir)| m.is_downloaded(&dir));
+        // The dialog's chrome (title, buttons, margins) is about 150 px.
+        let body_height = self
+            .window_size
+            .map_or(400.0, |s| (s.height * 0.8 - 150.0).clamp(300.0, 900.0));
         Some(settings_panel::view(View {
+            body_height,
             panel,
             settings: &self.settings,
             installed: self.fonts.as_deref(),
@@ -871,10 +896,18 @@ impl App {
         if agenda_changed && self.view == View::Agenda {
             self.send_agenda();
         }
-        if let Some(path) = &self.config_path
-            && let Err(e) = edit::apply(path, &changes)
-        {
-            self.say(format!("Couldn't save the appearance settings: {e}"));
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        match edit::apply(&path, &changes) {
+            // Kept in step with the file, so a later reload (a hand edit, or
+            // Reset to defaults) sees what really changed.
+            Ok(()) => {
+                if let Ok(c) = Config::load(&path) {
+                    self.config = c;
+                }
+            }
+            Err(e) => self.say(format!("Couldn't save the appearance settings: {e}")),
         }
     }
 
@@ -2509,11 +2542,13 @@ impl App {
                     Item {
                         label: "Edit",
                         message: act(HeadingAction::Edit),
+                        danger: false,
                         hint: format!("Edit this heading's text ({})", keys::AppKey::Edit.hint()),
                     },
                     Item {
                         label: "Move to…",
                         message: act(HeadingAction::Move),
+                        danger: false,
                         hint: "Move it, with everything under it, to another file or heading"
                             .into(),
                     },
@@ -2522,6 +2557,7 @@ impl App {
                     items.push(Item {
                         label: if done { "Mark not done" } else { "Mark done" },
                         message: act(HeadingAction::ToggleDone),
+                        danger: false,
                         hint: if done {
                             "Set it back to the first open keyword".into()
                         } else {
@@ -2532,11 +2568,13 @@ impl App {
                 items.push(Item {
                     label: "Archive",
                     message: act(HeadingAction::Archive),
+                    danger: false,
                     hint: "Move it to the archive file (Undo brings it back)".into(),
                 });
                 items.push(Item {
                     label: "Delete",
                     message: act(HeadingAction::Delete),
+                    danger: true,
                     hint: "Delete it with everything under it (Undo brings it back)".into(),
                 });
                 items
@@ -2557,21 +2595,25 @@ impl App {
                     Item {
                         label: "Rename…",
                         message: act(FileAction::Rename),
+                        danger: false,
                         hint: why("Give the file a new name"),
                     },
                     Item {
                         label: "Move to folder…",
                         message: act(FileAction::MoveToFolder),
+                        danger: false,
                         hint: why("Type a folder and name, like projects/garden"),
                     },
                     Item {
                         label: "Show in file manager",
                         message: Some(Message::FileAction(path.clone(), FileAction::Show)),
+                        danger: false,
                         hint: "Open the folder that holds it".into(),
                     },
                     Item {
                         label: "Delete",
                         message: act(FileAction::Trash),
+                        danger: true,
                         hint: why("Move it to the trash (Undo brings it back)"),
                     },
                 ]
@@ -4115,6 +4157,12 @@ impl App {
             column![
                 text("Blossom").size(32),
                 text("Open a folder of .org files").size(15),
+                // What Blossom does with them (S04 R12, UX review F20).
+                text(
+                    "Your notes stay plain .org files: Emacs, git and Syncthing keep working on them."
+                )
+                .size(13)
+                .style(dim),
                 button("Choose folder…").on_press(Message::PickFolder),
                 text("or type its path:").size(13).style(dim),
                 row![
@@ -4141,7 +4189,7 @@ impl App {
                 text("Blossom opens this folder again next time.")
                     .size(12)
                     .style(dim),
-                button(text("Settings…").size(12))
+                button(text("Settings").size(12))
                     .on_press(Message::Setting(Setting::Open))
                     .padding([2, 0])
                     .style(button::text),
@@ -5355,6 +5403,36 @@ mod tests {
         let _ = a.update(Message::ConfigChanged);
         assert_eq!(a.settings.colours, Colours::Blossom);
         assert!(a.log.last_text().unwrap().contains("teal"));
+    }
+
+    #[test]
+    fn a_settings_section_resets_to_its_defaults() {
+        // S10 R9 (UX review F16).
+        use crate::settings_panel::Section;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        edit::create(&path).unwrap();
+        let mut a = app();
+        a.config_path = Some(path.clone());
+        let _ = a.update(Message::Setting(Setting::Open));
+        let _ = a.update(Message::Setting(Setting::Colours(Colours::Gray)));
+        let _ = a.update(Message::Setting(Setting::Mode(style::ModeChoice::Dark)));
+        assert_eq!(a.settings.colours, Colours::Gray);
+        let _ = a.update(Message::Setting(Setting::Reset(Section::Appearance)));
+        assert_eq!(a.settings.colours, Colours::Blossom);
+        assert_eq!(a.settings.mode, style::ModeChoice::System);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("\ncolours = ") && !text.contains("\nmode = "),
+            "{text}"
+        );
+        assert!(Section::Notes.keys().is_none(), "no default notes folder");
+        // Delete stands apart in the menus (S19 R7).
+        let a = loaded("* TODO one\n");
+        let items = a.menu_items(&menu::Target::Heading(0));
+        let last = items.last().unwrap();
+        assert!(last.label == "Delete" && last.danger);
+        assert_eq!(items.iter().filter(|i| i.danger).count(), 1);
     }
 
     #[test]

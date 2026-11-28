@@ -1,6 +1,6 @@
 # S10 Settings, config file and themes
 
-Status: **Done; review fixes open** (0.2.0–0.3.0).
+Status: **Done** (0.2.0–0.3.0).
 
 ## Goal
 One commented config file that both people and the app edit, a Settings panel that applies changes at once, and themes and fonts for different tastes.
@@ -19,6 +19,9 @@ One commented config file that both people and the app edit, a Settings panel th
 - R9 *(UX review F16)* Each Settings section has "Reset to defaults" (S17 R14).
 - R10 *(UX review F17)* Each colour choice shows a small swatch of its accent and background.
 
+### Fixed along the way (2026-11-28)
+- Changing a setting in the panel now also updates the app's copy of the file, so a later hand edit or Reset that brings a setting back to its default isn't taken for "no change".
+
 ## Tasks
 - [x] Colours Blossom (pink, default), Solarized, Gray, each light and dark; mode Follow system (default), Light, Dark (`style::Colours`, `style::ModeChoice`, `style::theme(colours, mode)`).
 - [x] The app remembers the choice in `settings.toml` in the data folder (`settings.rs`); config.toml stays hand-edited, the app never writes it.
@@ -32,7 +35,7 @@ One commented config file that both people and the app edit, a Settings panel th
 - [x] Settings panel: Emacs keys (Editor section, `[editor] emacs_keys`).
 - [x] Settings panel, rest: agenda (week start, working hours, extra time zones). Arrives with the agenda item below.
 - [x] UX review fixes (2026-11-28) → R7
-- [ ] UX review fixes → R8, R9, R10
+- [x] UX review fixes (2026-11-28) → R8, R9, R10
 
 ## Design
 

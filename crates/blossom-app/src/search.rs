@@ -14,7 +14,7 @@
 //! headings, or what went wrong.
 
 use blossom_index::{Note, Query};
-use iced::widget::{Column, button, column, progress_bar, row, scrollable, text};
+use iced::widget::{Column, button, column, container, progress_bar, row, scrollable, text};
 use iced::{Element, Fill};
 
 use crate::file::Selected;
@@ -68,13 +68,32 @@ pub fn view<'a>(
             hint,
         )
     };
-    let title = if input.trim().is_empty() {
-        "Search".to_string()
+    // One line: a long query is cut, and shown whole in the hint (S16
+    // R13, UX review F18).
+    let query = input.trim();
+    let (title, whole) = if query.is_empty() {
+        ("Search".to_string(), "Search".to_string())
     } else {
-        format!("Results for “{}”", input.trim())
+        let short: String = if query.chars().count() > 22 {
+            format!("{}…", query.chars().take(21).collect::<String>())
+        } else {
+            query.to_string()
+        };
+        (
+            format!("Results for “{short}”"),
+            format!("Results for “{query}”"),
+        )
     };
     let header = row![
-        text(title).size(16).font(bold()).width(Fill),
+        container(crate::app::with_hint(
+            text(title)
+                .size(16)
+                .font(bold())
+                .wrapping(iced::widget::text::Wrapping::None),
+            whole,
+        ))
+        .width(Fill)
+        .clip(true),
         mode(
             "Words",
             !meaning,

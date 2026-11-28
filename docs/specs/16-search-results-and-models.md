@@ -1,6 +1,6 @@
 # S16 Search by meaning: relevance, results view, more models
 
-Status: **Done; review fixes open** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S09](09-search.md).
+Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S09](09-search.md).
 
 ## Goal
 Search by meaning finds what you meant and leaves out what's unrelated. You can go back and forth between the results and the notes, and use models other than the two built in.
@@ -44,7 +44,7 @@ Search by meaning finds what you meant and leaves out what's unrelated. You can 
 - [x] `english-base`, `english-mini`, `multilingual-base` pinned → R9
 - [x] Custom model (`model = "custom"`, `custom_path`, `query_prefix`, `passage_prefix`; `bert::custom_check`) and the server hint in Settings → R10, R11
 - [x] README: choosing a model, installing by hand, a model of your own, a server → R12
-- [ ] UX review fixes → R13
+- [x] UX review fixes (2026-11-28) → R13
 
 ## As built (2026-11-28)
 - R1, measured: on the user's notes (11 headings, `multilingual-e5-small`), "diagram" scored every heading between 0.766 and 0.813 and the old search showed all 11. The two top ones were right ("semantic search" mentions diagrams, "editor update" lists the diagram tool's items); the other nine were noise filling a fixed-length list.
