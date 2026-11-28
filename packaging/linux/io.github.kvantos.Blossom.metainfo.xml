@@ -14,7 +14,7 @@
       <li>Outline, reading view and a section editor that changes only what you edit</li>
       <li>Search with Orgzly-style queries, or by meaning</li>
       <li>An agenda by week, month, quarter or year, with a timeline of ongoing work</li>
-      <li>Capture templates, refile and archive with undo</li>
+      <li>Capture into the open file; move headings by dragging, with undo</li>
       <li>Inline images and diagrams stored as Excalidraw files</li>
     </ul>
     <p>It comes with blsm, a command-line tool for search, agenda and capture.</p>
@@ -31,6 +31,18 @@
     <binary>blsm</binary>
   </provides>
   <releases>
+    <release version="0.4.0" date="2026-11-28">
+      <description>
+        <p>New items go into the file you are looking at, and headings move by
+        dragging them onto a file or under another heading. Right-click menus on
+        headings and files, with rename, move and move to trash. An editor
+        toolbar with a heading level picker, a date picker and tag chips. Search
+        by meaning shows only notes that stand out, beside the open note, with
+        more models to choose from. Diagrams gain a snap grid, zoom, panning and
+        text right on the canvas. A message log with undo, Reset to defaults in
+        Settings, and many smaller fixes from a usability review.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-11-27">
       <description>
         <p>A reworked interface: a top bar, a Settings panel that writes config.toml,
