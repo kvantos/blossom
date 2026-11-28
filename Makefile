@@ -49,7 +49,7 @@ INSTALL     ?= install
 BINS        := blossom blsm
 
 .PHONY: all build check install uninstall dist deb appimage macos-app dmg icons clean help \
-        fuzz-build fuzz fuzz-all fuzz-repro fuzz-merge fuzz-valgrind
+        fuzz-build fuzz fuzz-all fuzz-repro fuzz-merge fuzz-valgrind screens walkthroughs
 
 all: build
 
@@ -63,16 +63,26 @@ help:
 	@echo "  make deb            Debian/Ubuntu .deb in $(DIST)/ (needs dpkg-deb)"
 	@echo "  make appimage       AppImage in $(DIST)/ (needs appimagetool)"
 	@echo "  make dmg            macOS .app in a .dmg in $(DIST)/ (on macOS)"
+	@echo "  make screens        screenshots of every screen in every theme, target/screens/"
+	@echo "  make walkthroughs   play docs/walkthroughs/*.txt on a demo folder, count the steps"
 	@echo "  make clean          remove build output"
 	@echo "  make fuzz           fuzz one target (FUZZ=$(FUZZ), SECS=$(SECS)); stable Rust"
 	@echo "  make fuzz-all       fuzz every target ($(FUZZ_TARGETS)) for SECS each"
 	@echo "  make fuzz-repro     replay a crash: FUZZ=splice CRASH=fuzz/artifacts/splice/crash-..."
 	@echo "  make fuzz-merge     add new coverage to the minimal corpus, fuzz/corpus/min/"
 	@echo "  make fuzz-valgrind  replay the minimal corpus under Valgrind (memory errors)"
-	@echo "Variables: PREFIX DESTDIR TARGET CARGO_FLAGS APPIMAGETOOL FUZZ SECS"
+	@echo "Variables: PREFIX DESTDIR TARGET CARGO_FLAGS APPIMAGETOOL FUZZ SECS THEMES SCREENS WALK"
 
 build:
 	$(CARGO) build --release $(CARGO_FLAGS) $(TARGET_FLAG) -p blossom-app -p blsm
+
+screens:
+	$(CARGO) build $(CARGO_FLAGS) -p blossom-app
+	THEMES="$(THEMES)" SCREENS="$(SCREENS)" python3 scripts/screens.py
+
+walkthroughs:
+	$(CARGO) build $(CARGO_FLAGS) -p blossom-app
+	WALK="$(WALK)" python3 scripts/walkthroughs.py
 
 check:
 	$(CARGO) fmt --all --check

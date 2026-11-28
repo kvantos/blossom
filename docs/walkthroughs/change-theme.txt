@@ -1,0 +1,8 @@
+# Switch to Solarized, dark.
+click "Settings"
+click "Solarized"
+click "Dark"
+shot solarized-dark
+click "Close"
+shot done
+quit

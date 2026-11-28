@@ -1,6 +1,6 @@
 # S07 Capture, refile and archive
 
-Status: **Done** (0.2.0–0.3.0). Follow-up work: [S13](13-items-across-files.md).
+Status: **Done; review fixes open** (0.2.0–0.3.0). Follow-up work: [S13](13-items-across-files.md).
 
 ## Goal
 Add new entries quickly from templates, and move headings to another place or to the archive, with Undo.
@@ -11,11 +11,15 @@ Add new entries quickly from templates, and move headings to another place or to
 - R3 Refile and archive follow Emacs's rules for where things go and can be undone.
 - R4 `blsm` and the app share the same operations (`blossom_vault::ops`).
 
+### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
+- R5 *(UX review F3)* The template picker shows template names only ("Note", "TODO", "Journal"); the `blsm` key is in its hint.
+
 ## Tasks
 - [x] Capture templates (`%U %t %^{prompt} %?`; file top/bottom, under heading, date tree).
 - [x] Refile and archive with undo.
 
 - [x] Capture opens the normal editor on the filled-in template (cursor at `%?`) instead of the small panel; saving files the entry, cancelling discards it.
+- [ ] UX review fixes → R5
 
 ## Design
 

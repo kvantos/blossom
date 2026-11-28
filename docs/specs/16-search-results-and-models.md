@@ -1,6 +1,6 @@
 # S16 Search by meaning: relevance, results view, more models
 
-Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S09](09-search.md).
+Status: **Done; review fixes open** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S09](09-search.md).
 
 ## Goal
 Search by meaning finds what you meant and leaves out what's unrelated. You can go back and forth between the results and the notes, and use models other than the two built in.
@@ -24,6 +24,9 @@ Search by meaning finds what you meant and leaves out what's unrelated. You can 
 - R11 The server option stays for everything else (Ollama, LM Studio, llama.cpp server), and the Settings page says so: *"For other models, run them in Ollama and choose Server."*
 - R12 *(user, 2026-11-27)* The README explains models step by step: which models are built in; how to install one by hand (the folder per system, the three files and where to download them, with `curl` lines for a known model); what a custom model must be (BERT-architecture sentence-transformers model in safetensors format: `config.json` with `"model_type": "bert"`, `tokenizer.json`, `model.safetensors`, optional `1_Pooling/config.json`; how to tell from the Hugging Face page, with an example such as `sentence-transformers/all-mpnet-base-v2` being MPNet and so *not* usable, but `BAAI/bge-small-en-v1.5` usable), the config lines, and the query/passage prefixes the model card asks for; and when to use the server option instead.
 
+### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
+- R13 *(UX review F18)* The results header stays one line: the query is cut with … and shown whole in a hint.
+
 ## Design
 - R1, findings so far (2026-11-27): the user's config uses `multilingual` (e5-small). e5 models give cosine scores in a narrow band (roughly 0.75–0.90 for any two texts), and the current search always returns the top 50 with no cut-off, so a query with only one or two real matches fills the rest with whatever is least far, which looks random. bge has the same effect, weaker. One-word queries make it worse: e5's `query:` prefix with a single word has little to go on. The fix is R2 + R3; R1 stays open until the test set (R4) confirms it on the user's notes.
 - R2 cut-off: keep results with `score ≥ best − margin` and `score ≥ floor`, with `(margin, floor)` from measurement per model (start: e5 `(0.04, 0.80)`, bge `(0.10, 0.55)`); custom and server models use the margin only.
@@ -41,6 +44,7 @@ Search by meaning finds what you meant and leaves out what's unrelated. You can 
 - [x] `english-base`, `english-mini`, `multilingual-base` pinned → R9
 - [x] Custom model (`model = "custom"`, `custom_path`, `query_prefix`, `passage_prefix`; `bert::custom_check`) and the server hint in Settings → R10, R11
 - [x] README: choosing a model, installing by hand, a model of your own, a server → R12
+- [ ] UX review fixes → R13
 
 ## As built (2026-11-28)
 - R1, measured: on the user's notes (11 headings, `multilingual-e5-small`), "diagram" scored every heading between 0.766 and 0.813 and the old search showed all 11. The two top ones were right ("semantic search" mentions diagrams, "editor update" lists the diagram tool's items); the other nine were noise filling a fixed-length list.

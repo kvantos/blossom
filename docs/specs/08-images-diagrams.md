@@ -1,6 +1,6 @@
 # S08 Images and diagrams
 
-Status: **Done** (0.1.0–0.3.0). Follow-up work: [S15](15-diagram-editor.md).
+Status: **Done; review fixes open** (0.1.0–0.3.0). Follow-up work: [S15](15-diagram-editor.md).
 
 ## Goal
 Show linked images inline, attach pasted or dropped files, and draw diagrams that stay readable everywhere (Excalidraw source + generated SVG).
@@ -11,12 +11,16 @@ Show linked images inline, attach pasted or dropped files, and draw diagrams tha
 - R3 Diagrams are stored as `x.excalidraw` + `x.svg`; notes link the `.svg`; other Excalidraw tools can edit the source and Blossom keeps what it doesn't understand.
 - R4 The canvas draws, selects, moves, deletes, undoes, snaps, pans and zooms.
 
+### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
+- R5 *(UX review F21)* In dark themes an inline diagram sits in a rounded frame with a margin in the theme's colour, so it isn't a bare white block (the files stay white).
+
 ## Tasks
 - [x] Inline `[[file:…png|jpg|svg]]` in read view.
 - [x] Paste/drag image → attachments folder + link.
 - [x] Diagram canvas (pen, line, arrow, rect, ellipse, text, select/move, delete, undo, snap); SVG with JSON `<metadata>`.
 
 - [x] Diagram editor: an icon beside each tool's name (user 2026-11-27).
+- [ ] UX review fix → R5
 
 ## Design
 

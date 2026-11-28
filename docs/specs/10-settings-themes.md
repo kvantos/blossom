@@ -1,6 +1,6 @@
 # S10 Settings, config file and themes
 
-Status: **Done** (0.2.0–0.3.0).
+Status: **Done; review fixes open** (0.2.0–0.3.0).
 
 ## Goal
 One commented config file that both people and the app edit, a Settings panel that applies changes at once, and themes and fonts for different tastes.
@@ -12,6 +12,12 @@ One commented config file that both people and the app edit, a Settings panel th
 - R4 Themes Blossom, Solarized and Gray, each light and dark, following the system by default; every theme's text contrast is at least 4.5:1.
 - R5 Fonts and sizes for note text and for the editor.
 - R6 The Settings panel has sections: Appearance, Editor, Notes, Search, Agenda.
+
+### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
+- R7 *(UX review F7, F10)* Secondary buttons get an outline style distinct from disabled ones, used the same way in every toolbar.
+- R8 *(UX review F15)* The Settings dialog is up to 80 % of the window high, so a section rarely scrolls.
+- R9 *(UX review F16)* Each Settings section has "Reset to defaults" (S17 R14).
+- R10 *(UX review F17)* Each colour choice shows a small swatch of its accent and background.
 
 ## Tasks
 - [x] Colours Blossom (pink, default), Solarized, Gray, each light and dark; mode Follow system (default), Light, Dark (`style::Colours`, `style::ModeChoice`, `style::theme(colours, mode)`).
@@ -25,6 +31,7 @@ One commented config file that both people and the app edit, a Settings panel th
 - [x] Settings panel: top bar labels (Appearance section, `[appearance] top_bar_labels`).
 - [x] Settings panel: Emacs keys (Editor section, `[editor] emacs_keys`).
 - [x] Settings panel, rest: agenda (week start, working hours, extra time zones). Arrives with the agenda item below.
+- [ ] UX review fixes → R7, R8, R9, R10
 
 ## Design
 

@@ -1,0 +1,8 @@
+# Find a heading by its words and open it from the results.
+click "Search"
+field search "tomatoes"
+shot results
+key down
+shot opened
+key escape
+quit

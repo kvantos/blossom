@@ -1,6 +1,6 @@
 # S17 UX review: screenshots, scripted walkthroughs, guidelines
 
-Status: **Agreed** (user, 2026-11-27).
+Status: **In progress** (user, 2026-11-27; tools, first review and first walkthroughs done 2026-11-28).
 
 ## Goal
 Check Blossom's usability regularly and repeatably. Screenshots of every screen are judged against known rules, and scripted walkthroughs of real tasks show where a new user would get stuck. The findings become requirements in the feature specs.
@@ -51,12 +51,20 @@ Still useful, applied to Blossom. Each line notes where it already holds or whic
 - How Claude takes part on Arch Linux: Claude Code can't see or drive the desktop on Linux (computer use runs in the Claude desktop app on macOS and Windows), but it can run `make screens` and walkthrough scripts through the terminal and read the PNGs they save. That makes the scripted runner the dependable route. A second, optional route for unscripted exploration on Hyprland: `grim` (screenshots) with `ydotool` or `wtype` (input) and `hyprctl` (window focus). These are system packages and `ydotool` needs a root daemon, so only with the user's go-ahead.
 
 ## Tasks
-- [ ] `make screens` with every hook, all themes → R1
-- [ ] First review: screenshots + Nielsen + R7–R22, findings in `docs/reviews/`, fixes copied to specs → R2, R7–R22
-- [ ] Script runner (`script.rs`, steps, label table, expect, counts) → R3, R4, R6
-- [ ] First walkthroughs → R5
-- [ ] Right-click menus → R15 (see S19)
-- [ ] *(proposed)* Reset to defaults → R14, R17
+- [x] `make screens` (`scripts/screens.py`): 24 screens × 6 themes on a fresh demo folder with dates around today, isolated config/data/cache; `THEMES=` and `SCREENS=` pick some. The welcome screen is captured too (the hook now fires with no folder) → R1
+- [x] First review: [`docs/reviews/2026-11-28-ux.md`](../reviews/2026-11-28-ux.md), 22 findings (none above severity 2), each copied into its feature spec as a requirement with an open task → R2, R7–R22
+- [x] Script runner (`script.rs`, steps listed in its module docs; `App::script_step`), click/key counts, failure screenshot and exit code 1; `make walkthroughs` (`scripts/walkthroughs.py`) → R3, R4, R6
+- [x] First walkthroughs in `docs/walkthroughs/`: todo-with-deadline, capture-into-project, move-to-file, undo-archive, find-by-words, change-theme; all pass → R5
+- [ ] Walkthroughs still missing from R5: find a note *by meaning* (needs a model download in the run) and draw a diagram (the canvas takes pointer gestures, not messages; needs canvas steps such as `drag 100,100 200,160`)
+- [ ] Right-click menus → R15 (done in S19)
+- [ ] *(proposed)* Reset to defaults → R14, R17 (S10 R9 from the review)
+
+## As built (2026-11-28)
+- `click "Label"` goes through one table of labels in `App::click_message` rather than a table each view fills: simpler, and a label missing from it fails loudly. Labels that clash are told apart: `Undo` is the note's, `Undo (message line)` the message line's.
+- The script runner is compiled in every build but only reads `BLOSSOM_SCRIPT` in debug builds (`cfg!(debug_assertions)`).
+- Walkthroughs follow the system's light or dark mode (`BLOSSOM_THEME` belongs to the screenshot hook).
+- Known limitation: in screenshots taken by a walkthrough after the note editor or capture opened mid-run, the editor's text is missing, although the text is there (the `expect` steps see it in the files, and screenshots from the start-up hook show it). It looks like the renderer quirk noted in S04/S05 for window screenshots. To check in the real app: the editor shows its text after a tag or date is set from the panel.
+- Each walkthrough reports, e.g., `todo-with-deadline: passed in 5 clicks and 15 key presses`; the counts are the baseline for R6.
 
 ## Open questions
 None.

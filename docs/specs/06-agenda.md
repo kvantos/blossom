@@ -1,6 +1,6 @@
 # S06 Agenda
 
-Status: **Done** (0.2.0–0.3.0); R8 added and built 2026-11-27. Layout sketch: [`docs/agenda-sketch.html`](../agenda-sketch.html).
+Status: **Done; review fixes open** (0.2.0–0.3.0); R8 added and built 2026-11-27. Layout sketch: [`docs/agenda-sketch.html`](../agenda-sketch.html).
 
 ## Goal
 See what is planned: an "Ongoing" timeline for things with a start and an end, and a calendar (Week, Month, Quarter, Year) for one-day items.
@@ -14,6 +14,10 @@ See what is planned: an "Ongoing" timeline for things with a start and an end, a
 - R6 The agenda can be limited to chosen files, remembered per notes folder.
 - R7 Everything is reachable by keyboard (Tab, arrows, Enter, Esc).
 - R8 *(user, 2026-11-27)* The Week view's hour grid grows with the window and shows the whole day (00:00–24:00) when there is room, since people work across time zones. Hours shrink from 40 px down to 22 px to fit; below that the grid scrolls, opening at the working hours. The month strip, the timeline and the day headers take at most half the height and scroll on their own when longer.
+
+### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
+- R9 *(UX review F9)* The three-month strip collapses like the timeline (remembered).
+- R10 *(UX review F11)* A timeline bar cut by the edge of the days shown is marked there (› at the end, as ‹ at the start).
 
 ## Tasks
 - [x] Week grid fills the window; whole day when it fits, scroll when not (`week::hour_for`, `agenda::week_page`; checked by screenshot) → R8
@@ -32,6 +36,7 @@ See what is planned: an "Ongoing" timeline for things with a start and an end, a
 - [x] Agenda file filter: all files or a chosen set, from a menu; the choice is remembered.
 - [x] Agenda details left from the sketch (user 2026-11-27): week ticks on the Quarter timeline (month labels kept), quarter lines in Year, a flag at a DEADLINE on the bar's end.
 - [x] Agenda keyboard (user 2026-11-27): Tab / Shift+Tab and ↑ ↓ move a highlight through the items (timeline bars, then the calendar day by day); Enter shows the item's card, Enter again opens the heading; Esc hides the card, a second Esc clears the highlight.
+- [ ] UX review fixes → R9, R10
 
 ## Design
 

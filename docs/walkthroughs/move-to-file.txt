@@ -1,0 +1,9 @@
+# Move a heading from the inbox to a project file.
+open "inbox.org"
+select "Read about composting"
+click "Move to…"
+shot picker
+move-to "garden.org"
+expect file garden.org contains "Read about composting"
+shot moved
+quit

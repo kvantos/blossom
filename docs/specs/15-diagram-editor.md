@@ -1,6 +1,6 @@
 # S15 Diagram editor: colours, grid, zoom, pan, text on the canvas
 
-Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S08](08-images-diagrams.md).
+Status: **Done; review fixes open** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S08](08-images-diagrams.md).
 
 ## Goal
 The diagram editor is readable in every theme and works like other drawing tools: text typed on the canvas, panning by dragging, a visible grid.
@@ -13,6 +13,11 @@ The diagram editor is readable in every theme and works like other drawing tools
 - R5 Text tool: clicking the canvas opens a text box **right there**, at the size, font and colour it will have. Typing shows on the canvas; clicking elsewhere or Esc finishes it (empty text adds nothing); Enter adds a line, Ctrl/Cmd+Enter finishes. The text field in the toolbar goes.
 - R6 Existing text is edited by double-clicking it (or selecting it and pressing Enter): the same on-canvas box opens with its text. Double-clicking a shape with a label edits the label, or adds one if it has none (Excalidraw's `containerId`, already kept by S08).
 - R7 *(user, 2026-11-27)* Markdown only inside an explicit block, as d2 does: a text element whose text starts with `|md` and ends with `|` is Markdown; anything else is plain text, drawn exactly as typed. Inside the block: `**bold**`, `*italic*`, `` `code` ``, `# heading` lines and `- ` bullets. Blossom draws it formatted on the canvas and in the SVG; the `.excalidraw` source keeps the text as typed (Excalidraw shows it raw, since its text elements have one font, size and colour each, so there is no other way to mix styles). Example: `|md **Server** handles \`/api\`|`.
+
+### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
+- R8 *(UX review F12)* The editor starts on the Select tool.
+- R9 *(UX review F13)* Undo, Redo and Delete are icon buttons with names under them, as in the note's toolbar.
+- R10 *(UX review F14)* Colour dots have hints with the colour's name; the chosen one has a check mark.
 
 ## Design
 - R1: the tool buttons' icons use the button's text colour instead of the page text colour; the contrast test goes next to the theme contrast test (S10).
@@ -28,6 +33,7 @@ The diagram editor is readable in every theme and works like other drawing tools
 - [x] On-canvas text box: Text tool click (new, or an existing text), double-click a text or shape (label), Enter on the selection; Esc, Ctrl/Cmd+Enter or a click elsewhere finishes; empty text adds nothing or removes the text → R5, R6
 - [x] Markdown in `|md … |` blocks on the canvas and in the SVG (`md.rs`) → R7
 - [x] Tests: `draw::tests::{text_is_typed_on_the_canvas, zoom_to_fit_and_back}`, `md::tests`, `excalidraw::tests::markdown_blocks_become_styled_svg`, the contrast test; checked by screenshot (light and dark) and by the generated SVG.
+- [ ] UX review fixes → R8, R9, R10
 
 ## As built (2026-11-28)
 - The grid dots existed already but every 20 units; now every 10 as the spec says. "Fit" used to only reset the zoom; Zoom to fit now fits the drawing into the canvas (never above 100 %), using the canvas size remembered at the last draw.

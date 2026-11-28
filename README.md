@@ -60,8 +60,14 @@ and icons so Blossom appears in your app launcher. No `sudo` is needed. If
 - To remove it: `make uninstall` (or `sudo make uninstall`, the same way you installed).
 - To build packages yourself: `make dist` (tarball), `make deb`, `make appimage`
   (needs `appimagetool`), or `make dmg` on macOS. `make help` lists everything.
-- To run the checks CI runs: `make check`. To fuzz the parser and the
-  editing code (stable Rust plus a C++ compiler): `make fuzz-all SECS=60`,
+- To run the checks CI runs: `make check`.
+- To look at every screen: `make screens` saves screenshots of each screen in
+  each theme to `target/screens/`, on a demo folder (your own notes and
+  settings aren't touched). `make walkthroughs` plays the scripted tasks in
+  `docs/walkthroughs/` the same way and says how many clicks and key presses
+  each took.
+- To fuzz the parser and the editing code (stable Rust plus a C++
+  compiler): `make fuzz-all SECS=60`,
   then `make fuzz-valgrind` to check every interesting input for memory
   errors (needs `valgrind`).
 

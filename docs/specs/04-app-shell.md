@@ -1,6 +1,6 @@
 # S04 App shell: window, top bar, sidebar, startup, quit
 
-Status: **Done** (0.1.0–0.3.0).
+Status: **Done; review fixes open** (0.1.0–0.3.0).
 
 ## Goal
 The `blossom` window: a top bar of icons, a sidebar listing the `.org` files, the open file in the main area, and a background worker that owns the vault so the window never freezes.
@@ -14,6 +14,13 @@ The `blossom` window: a top bar of icons, a sidebar listing the `.org` files, th
 - R6 Quitting by any route (close button, Ctrl+Q, ⌘Q, macOS Quit menu) writes waiting edits first.
 - R7 A worker that stops on an internal error loses no edits and is restarted.
 
+### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
+- R8 *(UX review F4)* "Top of file" is listed only when the file's top has text besides `#+` keywords, and is called "Notes at the top".
+- R9 *(UX review F5)* The outline's fold control is a 16 px chevron in a 20 px target.
+- R10 *(UX review F6)* The sidebar's "Open…" reads "Open folder…".
+- R11 *(UX review F8; user, 2026-11-28: changes the default chosen on 2026-11-26)* The top bar shows names under its icons by default; "Icons only" stays a setting.
+- R12 *(UX review F20)* The welcome screen says in one line that notes stay plain `.org` files that Emacs, git and Syncthing keep working on; its "Settings…" loses the ellipsis (it asks nothing).
+
 ## Tasks
 - [x] Notebooks tree, outline with chips, read view.
 - [x] Background worker owning vault and index (Task/Subscription); watcher refreshes views.
@@ -24,6 +31,7 @@ The `blossom` window: a top bar of icons, a sidebar listing the `.org` files, th
 - [x] On startup open the last open file, else `inbox.org`, else nothing.
 
 - [x] Quit saves everything (user 2026-11-27): Ctrl+Q (Linux) and ⌘Q quit through the close button's path; macOS's Quit menu item, which ends the process without telling the app, is covered by an exit hook.
+- [ ] UX review fixes → R8, R9, R10, R11, R12
 
 ## Design
 

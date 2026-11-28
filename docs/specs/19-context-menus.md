@@ -1,6 +1,6 @@
 # S19 Right-click menus
 
-Status: **Done** (user, 2026-11-27; built 2026-11-28). From [S17](17-ux-review.md) R15.
+Status: **Done; review fixes open** (user, 2026-11-27; built 2026-11-28). From [S17](17-ux-review.md) R15.
 
 ## Goal
 The actions for a heading or a file are where the pointer already is: right-click it. Files can be renamed, moved and deleted without another program.
@@ -18,6 +18,9 @@ The actions for a heading or a file are where the pointer already is: right-clic
 - File operations go through the worker as `Op::RenameFile { from, to }` and `Op::DeleteFile(path)`, returning `Change`s for Undo like the others. Rename writes the new file first, then removes the old one, so a crash leaves both rather than neither.
 - Trash: the `trash` crate (approved by the user, 2026-11-27).
 
+### From the UX review (2026-11-28, [review](../reviews/2026-11-28-ux.md))
+- R7 *(UX review F22)* Delete comes last, after a divider, in the danger colour.
+
 ## Tasks
 - [x] Menu in the top layer at the pointer, kept inside the window; ↑/↓/Tab, Enter, Esc; a press outside closes it; Shift+F10 or the Menu key opens it on the selected heading (`menu.rs`, `App::menu_key`) → R5
 - [x] Heading menu: Edit, Move to…, Mark done / Mark not done (headings with a keyword), Archive, Delete (an edit of the file, so the note's Undo brings it back) → R1
@@ -26,6 +29,7 @@ The actions for a heading or a file are where the pointer already is: right-clic
 - [x] `Vault::trash_file` with the `trash` crate (freedesktop feature only) → R4
 - [x] Items greyed out with the reason while the file has unsaved or conflicting edits → R6
 - [x] Tests: `menu::tests`, vault `files_rename_and_come_back`, `a_removed_file_is_written_back_by_undo`, the ignored `trash_file_uses_the_system_trash` (run once with HOME and XDG_DATA_HOME in a scratch folder: passed), app `right_click_menus_on_headings`, `right_click_menus_on_files`. Screenshot hook `BLOSSOM_SCREENSHOT_MENU=heading|file`.
+- [ ] UX review fix → R7
 
 ## As built (2026-11-28)
 - `ops::Change` gained `removed`: the operation removed the file (renamed it away, or trashed it). Undo writes `before` back, and only if nothing has taken that path since. Undoing a trash writes the text back; the copy stays in the trash.

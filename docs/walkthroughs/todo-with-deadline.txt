@@ -1,0 +1,12 @@
+# Add a TODO with a deadline to the inbox.
+open "inbox.org"
+click "Capture"
+template "TODO"
+type "Buy compost"
+field deadline "+3d"
+shot filled-in
+click "Save"
+expect file inbox.org contains "* TODO Buy compost"
+expect file inbox.org contains "DEADLINE: <"
+shot saved
+quit

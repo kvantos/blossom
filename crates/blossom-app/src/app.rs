@@ -24,7 +24,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use blossom_core::editing;
 use blossom_core::render::Span;
@@ -59,6 +59,7 @@ use crate::newfile::{self, NewFile, NewFileMsg};
 use crate::outline;
 use crate::panels::{self, RefilePicker};
 use crate::read::{self, Actions, Ink, Picture};
+use crate::script::{self, Script, Step};
 use crate::search;
 use crate::settings::Settings;
 use crate::settings_panel::{self, Setting};
@@ -197,6 +198,8 @@ pub struct App {
     follow_rename: Option<String>,
     /// The window's size, to keep menus inside it.
     window_size: Option<iced::Size>,
+    /// A walkthrough being played (debug builds, S17 R3).
+    script: Option<Script>,
 }
 
 /// A file being renamed in the sidebar.
@@ -318,6 +321,10 @@ pub enum Message {
     MenuHover(bool),
     /// The window opened or was resized.
     WindowSize(iced::Size),
+    /// Play the walkthrough's next step.
+    ScriptStep,
+    /// A walkthrough screenshot arrived, for the named shot.
+    ScriptShot(String, window::Screenshot),
     /// A heading's menu item (S19 R1).
     HeadingAction(usize, menu::HeadingAction),
     /// A file's menu item (S19 R2).
@@ -539,14 +546,32 @@ impl App {
             renaming: None,
             follow_rename: None,
             window_size: None,
+            script: None,
         };
         if !problems.is_empty() {
             app.say(config_problem(&problems.join("; ")));
         }
+        // The screenshot hook with no folder to open: the welcome screen.
+        let welcome_shot = if app.shot.is_some() && app.pending.is_none() {
+            capture()
+        } else {
+            Task::none()
+        };
         if forced.is_some() {
-            return (app, Task::none());
+            return (app, welcome_shot);
         }
-        (app, iced::system::theme().map(Message::Mode))
+        (
+            app,
+            Task::batch([iced::system::theme().map(Message::Mode), welcome_shot]),
+        )
+    }
+
+    /// The app playing walkthrough `script` once its folder's files are
+    /// listed (S17 R3).
+    #[must_use]
+    pub fn with_script(mut self, script: Option<Script>) -> App {
+        self.script = script;
+        self
     }
 
     /// The app with the state saved at `path` (the last open files).
@@ -1395,15 +1420,8 @@ impl App {
                     self.run(Op::Archive(h));
                 }
             }
-            Message::Shot(shot) => {
-                if let Some(plan) = &self.shot
-                    && let Err(e) =
-                        shot::write_png(&plan.out, shot.size.width, shot.size.height, &shot.rgba)
-                {
-                    eprintln!("blossom: screenshot: {e}");
-                }
-                // Through the normal close, so the worker saves first.
-                return self.close();
+            m @ (Message::ScriptStep | Message::ScriptShot(..) | Message::Shot(_)) => {
+                return self.on_script(m);
             }
             other => return self.update_files(other),
         }
@@ -1681,6 +1699,13 @@ impl App {
             Event::Tags(tags) => self.tags = tags,
             Event::Files(files) => {
                 self.files = files;
+                // A walkthrough starts once the folder's files are listed.
+                if let Some(s) = &mut self.script
+                    && !s.started
+                {
+                    s.started = true;
+                    return script_after(Duration::from_millis(400));
+                }
                 if std::mem::take(&mut self.choose_start)
                     && self.shot.is_none()
                     && self.file.is_none()
@@ -2148,6 +2173,281 @@ impl App {
             },
             Message::LogSaved,
         )
+    }
+
+    /// The button a walkthrough's `click "Label"` presses (S17 R3).
+    fn click_message(&self, label: &str) -> Option<Message> {
+        use settings_panel::Section;
+        let colours = |c| Message::Setting(Setting::Colours(c));
+        let mode = |m| Message::Setting(Setting::Mode(m));
+        Some(match label.trim_end_matches(['…', '.']) {
+            "Capture" => Message::OpenCapture,
+            "Save" if self.capture.is_some() => Message::CaptureSave,
+            "Save" if self.diagram.is_some() => Message::DiagramSave,
+            "Discard" => Message::CaptureCancel,
+            "Cancel" if self.diagram.is_some() => Message::DiagramCancel,
+            "Cancel" => Message::NewFile(NewFileMsg::Cancel),
+            "Edit" => Message::StartEditing,
+            "Done" => Message::StopEditing,
+            "Archive" => Message::Archive,
+            "Move to" => Message::StartRefile,
+            "Diagram" => Message::NewDiagram,
+            "Undo" => Message::Undo,
+            "Redo" => Message::Redo,
+            "Undo (message line)" => Message::UndoOp,
+            "Agenda" => Message::ShowAgenda,
+            "Search" => Message::ShowSearch,
+            "Words" => Message::SearchMeaning(false),
+            "Meaning" => Message::SearchMeaning(true),
+            "Settings" => Message::Setting(Setting::Open),
+            "Close" => Message::Setting(Setting::Close),
+            "Appearance" => Message::Setting(Setting::Section(Section::Appearance)),
+            "Blossom" => colours(style::Colours::Blossom),
+            "Solarized" => colours(style::Colours::Solarized),
+            "Gray" => colours(style::Colours::Gray),
+            "Light" => mode(style::ModeChoice::Light),
+            "Dark" => mode(style::ModeChoice::Dark),
+            "Follow system" => mode(style::ModeChoice::System),
+            "New file" => Message::NewFile(NewFileMsg::Open),
+            "Create" => Message::NewFile(NewFileMsg::Create),
+            "Log" => Message::ToggleLog,
+            _ => return None,
+        })
+    }
+
+    /// Plays the walkthrough's next step (S17 R3–R6).
+    fn script_step(&mut self) -> Task<Message> {
+        let Some(s) = self.script.as_mut() else {
+            return Task::none();
+        };
+        let Some(step) = s.steps.get(s.pos).cloned() else {
+            return self.script_done();
+        };
+        s.pos += 1;
+        let settle = || script_after(Duration::from_millis(200));
+        let fail = |app: &mut App, why: String| app.script_fail(&why);
+        match step {
+            Step::Open(file) => {
+                s.clicks += 1;
+                if !self.files.iter().any(|f| f.path == file) {
+                    return fail(self, format!("no file {file} in the sidebar"));
+                }
+                self.update(Message::SelectFile(file))
+                    .chain(script_after(Duration::from_millis(500)))
+            }
+            Step::Select(title) => {
+                s.clicks += 1;
+                let index = self
+                    .file
+                    .as_ref()
+                    .and_then(|f| f.doc.as_ref())
+                    .and_then(|d| d.headings().iter().position(|h| h.title == title));
+                match index {
+                    Some(i) => self
+                        .update(Message::Select(Selected::Heading(i)))
+                        .chain(settle()),
+                    None => fail(self, format!("no heading \"{title}\" in the open file")),
+                }
+            }
+            Step::Click(label) => {
+                s.clicks += 1;
+                match self.click_message(&label) {
+                    Some(m) => self.update(m).chain(settle()),
+                    None => fail(self, format!("no button \"{label}\" here")),
+                }
+            }
+            Step::Template(name) => {
+                s.clicks += 1;
+                match self.template.templates.iter().find(|t| t.name == name) {
+                    Some(t) => {
+                        let label = capture_editor::template_label(t);
+                        self.update(Message::CaptureTemplate(label)).chain(settle())
+                    }
+                    None => fail(self, format!("no capture template \"{name}\"")),
+                }
+            }
+            step @ (Step::Type(_) | Step::Field(..)) => self.script_typing(step),
+            Step::Keyword(k) => {
+                s.clicks += 1;
+                self.update(Message::SetKeyword(k)).chain(settle())
+            }
+            step @ (Step::MoveTo(_) | Step::Expect(..)) => self.script_waiting(step),
+            Step::Key(spec) => {
+                s.keys += 1;
+                match script::key(&spec) {
+                    Some(k) => self.update(Message::Key(k)).chain(settle()),
+                    None => fail(self, format!("unknown key {spec}")),
+                }
+            }
+            Step::Wait(d) => script_after(d),
+            Step::Shot(name) => script_screenshot(name),
+            Step::Quit => self.script_done(),
+        }
+    }
+
+    /// Walkthrough steps and screenshots, and the screenshot hook's shot.
+    fn on_script(&mut self, m: Message) -> Task<Message> {
+        match m {
+            Message::ScriptStep => self.script_step(),
+            Message::ScriptShot(name, shot) => self.script_shot(&name, &shot),
+            Message::Shot(shot) => {
+                if let Some(plan) = &self.shot
+                    && let Err(e) =
+                        shot::write_png(&plan.out, shot.size.width, shot.size.height, &shot.rgba)
+                {
+                    eprintln!("blossom: screenshot: {e}");
+                }
+                // Through the normal close, so the worker saves first.
+                self.close()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Typing steps: into the open editor, or into a field.
+    fn script_typing(&mut self, step: Step) -> Task<Message> {
+        let settle = || script_after(Duration::from_millis(200));
+        let fail = |app: &mut App, why: String| app.script_fail(&why);
+        let Some(s) = self.script.as_mut() else {
+            return Task::none();
+        };
+        match step {
+            Step::Type(text) => {
+                let open = self.capture.is_some()
+                    || self.file.as_ref().is_some_and(|f| f.editor.is_some());
+                if !open {
+                    return fail(self, "no editor is open to type in".into());
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                let n = text.chars().count() as u32;
+                s.keys += n;
+                for c in text.chars() {
+                    let edit = if c == '\n' {
+                        Edit::Enter
+                    } else {
+                        Edit::Insert(c)
+                    };
+                    let _ = self.update(Message::EditorAction(Action::Edit(edit)));
+                }
+                settle()
+            }
+            Step::Field(name, value) => {
+                s.clicks += 1;
+                #[allow(clippy::cast_possible_truncation)]
+                let n = value.chars().count() as u32 + 1;
+                s.keys += n;
+                let field = match name.as_str() {
+                    "tags" => Some(Field::Tags),
+                    "scheduled" => Some(Field::Scheduled),
+                    "deadline" => Some(Field::Deadline),
+                    _ => None,
+                };
+                if let Some(f) = field {
+                    let _ = self.update(Message::Input(f, value));
+                    return self.update(Message::Apply(f)).chain(settle());
+                }
+                match name.as_str() {
+                    "search" => self.update(Message::SearchInput(value)).chain(settle()),
+                    "new-file" => self
+                        .update(Message::NewFile(NewFileMsg::Name(value)))
+                        .chain(settle()),
+                    _ => fail(self, format!("no field {name}")),
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Steps that wait for the app: the Move to… list arriving, a file
+    /// holding a text. Each retries for up to 3 s.
+    fn script_waiting(&mut self, step: Step) -> Task<Message> {
+        let fail = |app: &mut App, why: String| app.script_fail(&why);
+        let Some(s) = self.script.as_mut() else {
+            return Task::none();
+        };
+        match step {
+            Step::MoveTo(file) => {
+                let targets = self.refile.as_ref().and_then(|r| r.targets.clone());
+                let Some(targets) = targets else {
+                    // The picker's list is still on its way.
+                    if s.tries < 30 {
+                        s.tries += 1;
+                        s.pos -= 1;
+                        return script_after(Duration::from_millis(100));
+                    }
+                    return fail(self, "the Move to… picker isn't open".into());
+                };
+                s.tries = 0;
+                s.clicks += 1;
+                match targets
+                    .iter()
+                    .position(|t| t.path == file && t.heading.is_none())
+                {
+                    Some(i) => self
+                        .update(Message::RefilePick(i))
+                        .chain(script_after(Duration::from_millis(400))),
+                    None => fail(self, format!("{file} isn't offered in Move to…")),
+                }
+            }
+            Step::Expect(file, text) => {
+                let found = self
+                    .root
+                    .as_ref()
+                    .and_then(|r| std::fs::read_to_string(r.join(&file)).ok())
+                    .is_some_and(|t| t.contains(&text));
+                if found {
+                    s.tries = 0;
+                    return script_after(Duration::from_millis(50));
+                }
+                if s.tries < 30 {
+                    s.tries += 1;
+                    s.pos -= 1;
+                    return script_after(Duration::from_millis(100));
+                }
+                fail(self, format!("{file} doesn't contain \"{text}\""))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// The walkthrough went through: say how long it took, then close.
+    fn script_done(&mut self) -> Task<Message> {
+        if let Some(s) = self.script.take() {
+            println!(
+                "walkthrough {}: passed in {} clicks and {} key presses",
+                s.name, s.clicks, s.keys
+            );
+        }
+        self.close()
+    }
+
+    /// A step couldn't be done: say which and why, take a screenshot
+    /// named `failed`, then exit with code 1.
+    fn script_fail(&mut self, why: &str) -> Task<Message> {
+        if let Some(s) = &mut self.script {
+            eprintln!("walkthrough {}: step {}: {why}", s.name, s.pos);
+            s.steps.truncate(s.pos);
+            s.failed = true;
+        }
+        script_screenshot("failed".into())
+    }
+
+    /// Saves a walkthrough screenshot, then goes on (or exits after a
+    /// failure).
+    fn script_shot(&mut self, name: &str, shot: &window::Screenshot) -> Task<Message> {
+        let Some(s) = &self.script else {
+            return Task::none();
+        };
+        let path = s.out.join(format!("{name}.png"));
+        let written = std::fs::create_dir_all(&s.out)
+            .and_then(|()| shot::write_png(&path, shot.size.width, shot.size.height, &shot.rgba));
+        if let Err(e) = written {
+            eprintln!("walkthrough {}: screenshot {name}: {e}", s.name);
+        }
+        if s.failed {
+            std::process::exit(1);
+        }
+        script_after(Duration::from_millis(50))
     }
 
     /// Opens the menu for what is under the pointer (S19).
@@ -4599,6 +4899,20 @@ fn install_model(
 #[cfg(not(feature = "builtin-model"))]
 fn install_model(_: blossom_semantic::Model, _: PathBuf, _: PathBuf) -> Task<Message> {
     Task::none()
+}
+
+/// The walkthrough's next step after `d`.
+fn script_after(d: Duration) -> Task<Message> {
+    Task::perform(async move { std::thread::sleep(d) }, |()| {
+        Message::ScriptStep
+    })
+}
+
+/// A walkthrough screenshot named `name`.
+fn script_screenshot(name: String) -> Task<Message> {
+    iced::window::latest()
+        .and_then(iced::window::screenshot)
+        .map(move |s| Message::ScriptShot(name.clone(), s))
 }
 
 /// Asks for a folder of notes with the system's folder picker.

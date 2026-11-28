@@ -28,6 +28,7 @@ mod outline;
 mod panels;
 mod quit;
 mod read;
+mod script;
 mod search;
 mod settings;
 mod settings_panel;
@@ -116,6 +117,15 @@ fn main() -> iced::Result {
     });
     let today = chrono::Local::now().date_naive();
     let shot = shot::Plan::from_env();
+    // A walkthrough (debug builds): a script that doesn't parse stops here.
+    let walkthrough = match script::Script::from_env() {
+        None => None,
+        Some(Ok(s)) => Some(s),
+        Some(Err(e)) => {
+            eprintln!("blossom: walkthrough: {e}");
+            std::process::exit(2);
+        }
+    };
     iced::application(
         move || {
             let (app, task) = App::new(
@@ -125,7 +135,11 @@ fn main() -> iced::Result {
                 shot.clone(),
                 (config.clone(), config_path.clone()),
             );
-            (app.with_state(state::default_path()), task)
+            (
+                app.with_state(state::default_path())
+                    .with_script(walkthrough.clone()),
+                task,
+            )
         },
         App::update,
         App::view,

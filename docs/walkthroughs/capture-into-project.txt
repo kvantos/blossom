@@ -1,0 +1,8 @@
+# A note captured while a project file is open goes into that file.
+open "garden.org"
+click "Capture"
+type "Order more seed potatoes"
+click "Save"
+expect file garden.org contains "* Order more seed potatoes"
+shot saved
+quit

@@ -33,7 +33,7 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S14](14-editor-toolbar-and-metadata.md) | Editor: toolbar, metadata in capture, date picker, tag chips | Done | inbox 2026-11-27 |
 | [S15](15-diagram-editor.md) | Diagram editor: colours, grid, zoom, pan, text on canvas | Done | inbox 2026-11-27 |
 | [S16](16-search-results-and-models.md) | Search by meaning: relevance, results view, more models | Done | inbox 2026-11-27 |
-| [S17](17-ux-review.md) | UX review: screenshots, scripted walkthroughs, guidelines | Agreed | inbox 2026-11-27 |
+| [S17](17-ux-review.md) | UX review: screenshots, scripted walkthroughs, guidelines | In progress | inbox 2026-11-27 |
 | [S18](18-sidebar-file-list.md) | Sidebar file list: sorting, Show more | Done | user 2026-11-27 |
 | [S19](19-context-menus.md) | Right-click menus on headings and files | Done | user 2026-11-27 |
 

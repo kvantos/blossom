@@ -1,0 +1,11 @@
+# Archive a heading, then take it back from the message line.
+open "garden.org"
+select "Seed list"
+click "Archive"
+expect file garden.org_archive contains "Seed list"
+wait 500ms   # the message line shows Undo once the app hears the archive finished
+shot archived
+click "Undo (message line)"
+expect file garden.org contains "* Seed list"
+shot restored
+quit
