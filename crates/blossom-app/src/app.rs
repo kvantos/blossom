@@ -2240,6 +2240,8 @@ impl App {
             "Archive" => Message::Archive,
             "Move to" => Message::StartRefile,
             "Diagram" => Message::NewDiagram,
+            "Undo" if self.diagram.is_some() => Message::Diagram(draw::Edit::Undo),
+            "Redo" if self.diagram.is_some() => Message::Diagram(draw::Edit::Redo),
             "Undo" => Message::Undo,
             "Redo" => Message::Redo,
             "Undo (message line)" => Message::UndoOp,
@@ -2259,6 +2261,10 @@ impl App {
             "New file" => Message::NewFile(NewFileMsg::Open),
             "Create" => Message::NewFile(NewFileMsg::Create),
             "Log" => Message::ToggleLog,
+            "Delete" if self.diagram.is_some() => Message::Diagram(draw::Edit::Delete),
+            other if self.diagram.is_some() => {
+                Message::Diagram(draw::Edit::Tool(draw::tool_named(other)?))
+            }
             _ => return None,
         })
     }
@@ -2327,9 +2333,94 @@ impl App {
                     None => fail(self, format!("unknown key {spec}")),
                 }
             }
+            step @ (Step::DragHeading(_) | Step::Over(_) | Step::Drop | Step::CanvasDrag(..)) => {
+                self.script_drag(step)
+            }
             Step::Wait(d) => script_after(d),
             Step::Shot(name) => script_screenshot(name),
             Step::Quit => self.script_done(),
+        }
+    }
+
+    /// A walkthrough's drags: a heading (pressed, moved over a target,
+    /// dropped, S13) or a stroke on the diagram canvas (S15).
+    fn script_drag(&mut self, step: Step) -> Task<Message> {
+        let settle = || script_after(Duration::from_millis(200));
+        let moved = |x, y| Message::Pointer(Pointer::Moved(iced::Point::new(x, y)));
+        let heading = |app: &App, title: &str| {
+            app.file
+                .as_ref()
+                .and_then(|f| f.doc.as_ref())
+                .and_then(|d| d.headings().iter().position(|h| h.title == title))
+        };
+        match step {
+            Step::DragHeading(title) => {
+                let Some(i) = heading(self, &title) else {
+                    return self.script_fail(&format!("no heading \"{title}\" in the open file"));
+                };
+                if let Some(s) = &mut self.script {
+                    s.clicks += 1;
+                }
+                let _ = self.update(Message::HoverHeading(i, true));
+                let _ = self.update(Message::Pointer(Pointer::Pressed));
+                let _ = self.update(moved(420.0, 200.0));
+                let _ = self.update(moved(420.0, 230.0));
+                if !self.drag.as_ref().is_some_and(|d| d.active) {
+                    return self.script_fail(&format!("\"{title}\" can't be dragged here"));
+                }
+                settle()
+            }
+            Step::Over(target) => {
+                if self.drag.is_none() {
+                    return self.script_fail("nothing is being dragged");
+                }
+                self.hover_heading = None;
+                self.hover_file = None;
+                let enter = match target {
+                    script::Over::File(file) if self.files.iter().any(|f| f.path == file) => {
+                        Message::HoverFile(file, true)
+                    }
+                    script::Over::Heading(title) => match heading(self, &title) {
+                        Some(i) => Message::HoverHeading(i, true),
+                        None => {
+                            return self
+                                .script_fail(&format!("no heading \"{title}\" in the open file"));
+                        }
+                    },
+                    script::Over::File(file) => {
+                        return self.script_fail(&format!("no file {file} in the sidebar"));
+                    }
+                };
+                let at = if matches!(enter, Message::HoverFile(..)) {
+                    120.0
+                } else {
+                    420.0
+                };
+                let _ = self.update(enter);
+                let _ = self.update(moved(at, 260.0));
+                settle()
+            }
+            Step::Drop => {
+                if self.drag.is_none() {
+                    return self.script_fail("nothing is being dragged");
+                }
+                self.update(Message::Pointer(Pointer::Released))
+                    .chain(settle())
+            }
+            Step::CanvasDrag(from, to) => {
+                let Some(d) = &self.diagram else {
+                    return self.script_fail("no diagram is open");
+                };
+                if let Some(s) = &mut self.script {
+                    s.clicks += 1;
+                }
+                let mut task = Task::none();
+                for e in draw::gesture(d, from, to) {
+                    task = task.chain(self.update(Message::Diagram(e)));
+                }
+                task.chain(settle())
+            }
+            _ => Task::none(),
         }
     }
 
@@ -2361,7 +2452,9 @@ impl App {
         };
         match step {
             Step::Type(text) => {
-                let open = self.capture.is_some()
+                let in_diagram = self.diagram.as_ref().is_some_and(|d| d.text.is_some());
+                let open = in_diagram
+                    || self.capture.is_some()
                     || self.file.as_ref().is_some_and(|f| f.editor.is_some());
                 if !open {
                     return fail(self, "no editor is open to type in".into());
@@ -2375,7 +2468,11 @@ impl App {
                     } else {
                         Edit::Insert(c)
                     };
-                    let _ = self.update(Message::EditorAction(Action::Edit(edit)));
+                    let _ = self.update(if in_diagram {
+                        Message::Diagram(draw::Edit::TextAction(Action::Edit(edit)))
+                    } else {
+                        Message::EditorAction(Action::Edit(edit))
+                    });
                 }
                 settle()
             }

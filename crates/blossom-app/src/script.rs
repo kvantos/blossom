@@ -11,16 +11,24 @@
 //! select "Plant the tomatoes"    # a heading of the open file
 //! click "Capture"                # a button, by its label
 //! template "TODO"                # capture's template
-//! type "Buy milk"                # into the open editor (\n for Enter)
+//! type "Buy milk"                # into the open editor or diagram text (\n for Enter)
 //! field deadline "+3d"           # tags, scheduled, deadline, search, new-file
 //! keyword "DONE"                 # the status picker
 //! move-to "inbox.org"            # pick a file in the Move to… picker
+//! drag "Plant the tomatoes"      # press on a heading and move: a drag
+//! over heading "Seed list"       # or: over file "inbox.org"
+//! drop                           # let go (Esc instead cancels)
+//! drag 100,80 to 240,160         # on the diagram canvas, in its pixels
 //! key ctrl+shift+e               # a key press
 //! wait 300ms
 //! shot step-2                    # a screenshot
 //! expect file inbox.org contains "DEADLINE: <"
 //! quit
 //! ```
+//!
+//! A heading drag is three steps so a `shot` can show it in flight. A
+//! canvas drag goes through the canvas's own press, move and release code,
+//! so it draws, selects, moves and snaps as a person's drag would.
 //!
 //! A step that can't be done stops the run with a screenshot named
 //! `failed` and exit code 1. At the end the runner prints how many clicks
@@ -31,7 +39,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// One step.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     /// Open a file from the sidebar.
     Open(String),
@@ -49,6 +57,15 @@ pub enum Step {
     Keyword(String),
     /// Choose a file in the Move to… picker.
     MoveTo(String),
+    /// Press on a heading of the open file and move: a drag (S13).
+    DragHeading(String),
+    /// Move the dragged heading over a target.
+    Over(Over),
+    /// Let go of the dragged heading.
+    Drop,
+    /// Drag on the diagram canvas from one point to another, in canvas
+    /// pixels from its top left (S15).
+    CanvasDrag([f32; 2], [f32; 2]),
     /// Press a key: `ctrl+shift+e`, `escape`, `enter`.
     Key(String),
     /// Wait.
@@ -59,6 +76,15 @@ pub enum Step {
     Expect(String, String),
     /// Close the app.
     Quit,
+}
+
+/// What a dragged heading is over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// A file in the sidebar.
+    File(String),
+    /// A heading of the open file.
+    Heading(String),
 }
 
 /// A script being played.
@@ -72,8 +98,8 @@ pub struct Script {
     pub pos: usize,
     /// Where screenshots go.
     pub out: PathBuf,
-    /// Clicks so far (click, select, open, template, keyword, move-to; a
-    /// field counts one).
+    /// Clicks so far (click, select, open, template, keyword, move-to, a
+    /// drag; a field counts one).
     pub clicks: u32,
     /// Key presses so far (each typed character, each key).
     pub keys: u32,
@@ -152,6 +178,20 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "move-to" => Step::MoveTo(one()?),
             "key" => Step::Key(one()?),
             "shot" => Step::Shot(one()?),
+            "drag" => match args.as_slice() {
+                [a, to, b] if to == "to" => match (point(a), point(b)) {
+                    (Some(a), Some(b)) => Step::CanvasDrag(a, b),
+                    _ => return Err(bad("a point is like 100,80")),
+                },
+                [title] => Step::DragHeading(title.clone()),
+                _ => return Err(bad("expects: drag \"Heading\" or drag X,Y to X,Y")),
+            },
+            "over" => match args.as_slice() {
+                [k, name] if k == "file" => Step::Over(Over::File(name.clone())),
+                [k, name] if k == "heading" => Step::Over(Over::Heading(name.clone())),
+                _ => return Err(bad("expects: over file NAME or over heading \"TITLE\"")),
+            },
+            "drop" => Step::Drop,
             "field" => match args.as_slice() {
                 [f, v] => Step::Field(f.clone(), v.clone()),
                 _ => return Err(bad("expects a field name and a value")),
@@ -180,6 +220,12 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
         });
     }
     Ok(steps)
+}
+
+/// `100,80` as a point.
+fn point(s: &str) -> Option<[f32; 2]> {
+    let (x, y) = s.split_once(',')?;
+    Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
 }
 
 /// `line` up to a `#` that isn't inside quotes.
@@ -304,5 +350,21 @@ mod tests {
         assert!(parse("click \"x").unwrap_err().contains("quote"));
         assert!(parse("expect inbox.org \"x\"").is_err());
         assert!(key("ctrl+shift+e").is_some() && key("hyper").is_none());
+        assert_eq!(
+            parse(
+                "drag \"Seed list\"\nover file inbox.org\nover heading \"Water\"\ndrop\n\
+                 drag 100,80 to 240.5,160\n"
+            )
+            .unwrap(),
+            [
+                Step::DragHeading("Seed list".into()),
+                Step::Over(Over::File("inbox.org".into())),
+                Step::Over(Over::Heading("Water".into())),
+                Step::Drop,
+                Step::CanvasDrag([100.0, 80.0], [240.5, 160.0]),
+            ]
+        );
+        assert!(parse("drag 100 to 2,3").is_err());
+        assert!(parse("over \"x\"").is_err());
     }
 }

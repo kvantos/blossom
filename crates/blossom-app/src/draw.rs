@@ -736,6 +736,41 @@ impl Board<'_> {
     }
 }
 
+/// The tool a walkthrough's `click "Rectangle"` picks (S17).
+#[must_use]
+pub fn tool_named(label: &str) -> Option<Tool> {
+    Tool::ALL.into_iter().find(|t| t.label() == label)
+}
+
+/// A drag on the canvas as a walkthrough plays it (S17): a press at
+/// `from`, moves to `to`, a release, in canvas pixels from its top left.
+/// It goes through the canvas's own gesture code, so it draws, selects,
+/// moves and snaps as a person's drag would. Returns the edits the canvas
+/// publishes, in order.
+#[must_use]
+pub fn gesture(editor: &DiagramEditor, from: Point, to: Point) -> Vec<Edit> {
+    let board = Board { editor };
+    let mut state = Drag::default();
+    let mut edits = Vec::new();
+    let mut take = |a: Option<canvas::Action<Message>>| {
+        if let Some(Message::Diagram(e)) = a.and_then(|a| a.into_inner().0) {
+            edits.push(e);
+        }
+    };
+    let scene = |p: Point| editor.view.to_scene(p);
+    take(board.press(&mut state, scene(from)));
+    for k in 1..=8u8 {
+        let t = f32::from(k) / 8.0;
+        let p = [
+            from[0] + (to[0] - from[0]) * t,
+            from[1] + (to[1] - from[1]) * t,
+        ];
+        take(board.drag(&mut state, scene(p)));
+    }
+    take(board.release(&mut state));
+    edits
+}
+
 /// Whether a left press pans instead of using the tool: Space or
 /// Ctrl/Cmd held (S15 R4).
 fn pans(state: &Drag) -> bool {

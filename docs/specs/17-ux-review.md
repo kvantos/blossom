@@ -11,7 +11,7 @@ Check Blossom's usability regularly and repeatably. Screenshots of every screen 
 - R2 Each review judges the screenshots against Nielsen's 10 heuristics and the guidelines below, and writes the findings into `docs/reviews/YYYY-MM-DD-ux.md`. Each finding gives the screen, the heuristic, what's wrong, the severity (0–4, Nielsen's scale) and a proposed fix. Fixes are copied into the feature specs as requirements.
 
 ### 2. Scripted walkthroughs
-- R3 A walkthrough is a plain text script of steps that the app runs on itself: `BLOSSOM_SCRIPT=docs/walkthroughs/todo-with-deadline.txt blossom DIR`. Steps: `click "Capture"` (a button by its label or hint), `type "Buy milk"`, `key ctrl+shift+e`, `wait 300ms`, `shot add-todo-3` (a screenshot), `expect file inbox.org contains "DEADLINE: <"`, `quit`.
+- R3 A walkthrough is a plain text script of steps that the app runs on itself: `BLOSSOM_SCRIPT=docs/walkthroughs/todo-with-deadline.txt blossom DIR`. Steps: `click "Capture"` (a button by its label or hint), `type "Buy milk"`, `key ctrl+shift+e`, `wait 300ms`, `shot add-todo-3` (a screenshot), `expect file inbox.org contains "DEADLINE: <"`, `quit`. Drags: `drag "Heading"`, `over file "inbox.org"` or `over heading "Title"`, `drop` (three steps so a `shot` can show the drag in flight), and `drag 100,80 to 240,160` on the diagram canvas, in its pixels.
 - R4 The script runner works through the app's own messages and widget ids, so it needs no system tools, works on X11, Wayland and macOS, and runs in CI with the tiny-skia renderer. A step that can't be done (no such button) stops the run with a clear error and a screenshot.
 - R5 Walkthroughs to start with: add a TODO with a deadline; capture a note into a project file; move an item to another file; find a note by meaning and open it; draw a diagram with a labelled box and an arrow; change the theme; undo an archive.
 - R6 Each walkthrough also reports a count of clicks and key presses, so a change that makes a task take more steps is noticed.
@@ -55,9 +55,10 @@ Still useful, applied to Blossom. Each line notes where it already holds or whic
 - [x] First review: [`docs/reviews/2026-11-28-ux.md`](../reviews/2026-11-28-ux.md), 22 findings (none above severity 2), each copied into its feature spec as a requirement with an open task → R2, R7–R22
 - [x] Script runner (`script.rs`, steps listed in its module docs; `App::script_step`), click/key counts, failure screenshot and exit code 1; `make walkthroughs` (`scripts/walkthroughs.py`) → R3, R4, R6
 - [x] First walkthroughs in `docs/walkthroughs/`: todo-with-deadline, capture-into-project, move-to-file, undo-archive, find-by-words, change-theme; all pass → R5
-- [ ] Walkthroughs still missing from R5: find a note *by meaning* (needs a model download in the run) and draw a diagram (the canvas takes pointer gestures, not messages; needs canvas steps such as `drag 100,100 200,160`)
-- [ ] Right-click menus → R15 (done in S19)
-- [ ] *(proposed)* Reset to defaults → R14, R17 (S10 R9 from the review)
+- [x] Drag steps (2026-11-28): heading drags go through the app's own pointer messages; canvas drags through the canvas's own press, move and release code (`draw::gesture`, using iced's `Action::into_inner`), so they draw, select, move and snap as a person's would; `type` also writes into the diagram's text box. Walkthroughs `drag-to-reorganise` (S13 R6, R10) and `draw-a-diagram` (a labelled box, an arrow, a move, save) → R3, R5
+- [ ] Walkthrough still missing from R5: find a note *by meaning* (needs a model download in the run)
+- [x] Right-click menus → R15 (done in S19)
+- [x] Reset to defaults → R14, R17 (S10 R9 from the review)
 
 ## As built (2026-11-28)
 - `click "Label"` goes through one table of labels in `App::click_message` rather than a table each view fills: simpler, and a label missing from it fails loudly. Labels that clash are told apart: `Undo` is the note's, `Undo (message line)` the message line's.

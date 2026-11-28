@@ -1,0 +1,23 @@
+# Draw a labelled box and an arrow to a second box, move the box the arrow
+# points to, and save the diagram into the note (S15, S17 R5).
+open "garden.org"
+select "Seed list"
+click "Diagram"
+click "Rectangle"
+drag 80,80 to 260,180
+click "Rectangle"
+drag 400,80 to 580,180
+click "Arrow"
+drag 260,130 to 400,130
+click "Select"
+drag 170,130 to 170,130        # a click selects the first box
+key enter                      # and Enter gives it a label
+type "Seeds"
+drag 700,400 to 700,400        # a click elsewhere finishes the text
+shot drawn
+drag 490,130 to 490,230
+shot moved
+click "Save"
+expect file garden.org contains "attachments/garden/diagram-"
+shot saved
+quit

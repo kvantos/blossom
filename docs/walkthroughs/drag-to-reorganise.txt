@@ -1,0 +1,15 @@
+# Drag a heading under another heading, then onto another file (S13 R6, R10).
+open "garden.org"
+drag "Water the seedlings"
+over heading "Plant the tomatoes"
+shot over-heading
+drop
+expect file garden.org contains "** Water the seedlings"
+shot nested
+drag "Seed list"
+over file "inbox.org"
+shot over-file
+drop
+expect file inbox.org contains "* Seed list"
+shot moved
+quit
