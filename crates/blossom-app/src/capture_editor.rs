@@ -196,9 +196,10 @@ impl CaptureEditor {
     }
 }
 
-/// `t — TODO` in the template picker.
+/// `TODO` in the template picker: the template's name.
 pub fn template_label(t: &Template) -> String {
-    format!("{} — {}", t.key, t.name)
+    // The name only; the key is a `blsm` detail (S07 R5, UX review F3).
+    t.name.clone()
 }
 
 /// Where the entry goes, the template, Discard and Save.
@@ -235,13 +236,13 @@ fn header<'a>(
             pick_list(labels, current, Message::CaptureTemplate)
                 .text_size(13)
                 .padding([3, 8]),
-            "The capture template: what the new entry starts with",
+            "The capture template: what the new entry starts with (blsm capture -t takes its key)",
         ),
         with_hint(
             button(text("Discard").size(13))
                 .on_press(Message::CaptureCancel)
                 .padding([3, 10])
-                .style(button::secondary),
+                .style(crate::style::outline),
             "Throw this entry away (Esc)",
         ),
         with_hint(

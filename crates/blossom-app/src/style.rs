@@ -273,6 +273,41 @@ pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
+/// A secondary action (Discard, Cancel, ‹ Today ›…): the page's own
+/// background with a thin border, so it doesn't look like a disabled
+/// button, which is faded instead (S10 R7, UX review F7).
+#[must_use]
+pub fn outline(theme: &Theme, status: button::Status) -> button::Style {
+    let p = theme.extended_palette();
+    let text = p.background.base.text;
+    let (background, border, ink) = match status {
+        button::Status::Hovered => (
+            Some(Background::Color(
+                p.background.strong.color.scale_alpha(0.5),
+            )),
+            text.scale_alpha(0.55),
+            text,
+        ),
+        button::Status::Pressed => (
+            Some(Background::Color(p.background.strong.color)),
+            text.scale_alpha(0.7),
+            text,
+        ),
+        button::Status::Disabled => (None, text.scale_alpha(0.15), text.scale_alpha(0.4)),
+        button::Status::Active => (None, text.scale_alpha(0.35), text),
+    };
+    button::Style {
+        background,
+        text_color: ink,
+        border: Border {
+            radius: 4.0.into(),
+            width: 1.0,
+            color: border,
+        },
+        ..button::Style::default()
+    }
+}
+
 /// A sidebar file that a dragged heading would be moved to: an accent
 /// outline and a light fill (S13 R6).
 #[must_use]

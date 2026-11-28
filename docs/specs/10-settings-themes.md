@@ -31,7 +31,8 @@ One commented config file that both people and the app edit, a Settings panel th
 - [x] Settings panel: top bar labels (Appearance section, `[appearance] top_bar_labels`).
 - [x] Settings panel: Emacs keys (Editor section, `[editor] emacs_keys`).
 - [x] Settings panel, rest: agenda (week start, working hours, extra time zones). Arrives with the agenda item below.
-- [ ] UX review fixes → R7, R8, R9, R10
+- [x] UX review fixes (2026-11-28) → R7
+- [ ] UX review fixes → R8, R9, R10
 
 ## Design
 

@@ -80,7 +80,8 @@ const WORKER_RESTARTS: u32 = 2;
 const EDITOR_ID: &str = "section-editor";
 
 /// Shown in the keyword and priority pickers for "none".
-const NONE: &str = "—";
+/// "None" in the keyword and priority pickers (S14 R14).
+const NONE: &str = meta::NONE;
 
 /// The welcome screen's suggested folder, created on Open if missing.
 const DEFAULT_FOLDER: &str = "~/Notes";
@@ -583,6 +584,7 @@ impl App {
             self.agenda_place.scope = self.state.agenda_scope;
         }
         self.agenda_place.timeline = !self.state.timeline_closed;
+        self.agenda_place.months = !self.state.months_closed;
         self
     }
 
@@ -925,9 +927,10 @@ impl App {
             self.send_agenda();
         }
         let p = self.agenda_place;
-        if p.scope != before.scope || p.timeline != before.timeline {
+        if p.scope != before.scope || p.timeline != before.timeline || p.months != before.months {
             self.state.agenda_scope = p.scope;
             self.state.timeline_closed = !p.timeline;
+            self.state.months_closed = !p.months;
             if let Some(path) = &self.state_path
                 && let Err(e) = self.state.save(path)
             {
@@ -1374,7 +1377,7 @@ impl App {
                 if let Some(p) = &mut self.capture
                     && let Some(i) = templates
                         .iter()
-                        .position(|t| format!("{} — {}", t.key, t.name) == label)
+                        .position(|t| capture_editor::template_label(t) == label)
                 {
                     p.choose(templates, i);
                 }
@@ -3098,7 +3101,7 @@ impl App {
                     Ok(ts) => self.set_date(kind, ts.as_ref()),
                     Err(()) => {
                         self.say(format!(
-                            "Couldn't read “{}” as a date: try 2026-11-24, 2026-11-24 09:30, today, tomorrow or +3d",
+                            "Couldn't read “{}” as a date: try 28 Nov 2026, 2026-11-24 09:30, today, tomorrow or +3d",
                             input.trim()
                         ));
                     }
@@ -4125,7 +4128,7 @@ impl App {
                         "Create and open"
                     })
                     .on_press(Message::OpenTyped)
-                    .style(button::secondary),
+                    .style(crate::style::outline),
                 ]
                 .spacing(8),
                 text(if self.vault_exists {
@@ -4176,7 +4179,7 @@ impl App {
         column![
             row![
                 text(name).size(13).font(bold()).style(dim).width(Fill),
-                button(text("Open…").size(12))
+                button(text("Open folder…").size(12))
                     .on_press(Message::PickFolder)
                     .padding([2, 6])
                     .style(button::text),
@@ -4306,10 +4309,19 @@ impl App {
                 expanded,
             } => button(
                 row![
-                    text(if expanded { "▾" } else { "▸" }).size(13).width(14),
+                    icons::view(
+                        if expanded {
+                            &icons::CHEVRON_DOWN
+                        } else {
+                            &icons::CHEVRON_RIGHT
+                        },
+                        16.0,
+                        false
+                    ),
                     text(name).size(14)
                 ]
-                .spacing(4),
+                .spacing(4)
+                .align_y(iced::Center),
             )
             .on_press(Message::ToggleFolder(path))
             .padding(indent(depth, 14.0))
@@ -4390,12 +4402,8 @@ impl App {
             .find(|(k, _)| k.eq_ignore_ascii_case("TITLE"))
             .map_or_else(|| f.path.clone(), |(_, v)| v.clone());
         let mut items: Vec<Element<'_, Message>> = Vec::new();
-        if !doc.top_range().is_empty() || doc.headings().is_empty() {
-            let label = if doc.preamble().intro.is_some() {
-                "Intro"
-            } else {
-                "Top of file"
-            };
+        if crate::file::has_top(doc) {
+            let label = crate::file::TOP_LABEL;
             items.push(
                 button(text(label).size(14).font(Font {
                     style: font::Style::Italic,
@@ -4414,15 +4422,31 @@ impl App {
             let Some(h) = doc.heading(r.index) else {
                 continue;
             };
+            // A 16 px chevron in a 20 px target (S04 R9, UX review F5).
             let toggle: Element<'_, Message> = if r.has_children {
-                button(text(if r.folded { "▸" } else { "▾" }).size(13))
+                with_hint(
+                    button(icons::view(
+                        if r.folded {
+                            &icons::CHEVRON_RIGHT
+                        } else {
+                            &icons::CHEVRON_DOWN
+                        },
+                        16.0,
+                        false,
+                    ))
                     .on_press(Message::ToggleFold(r.index))
-                    .padding([4, 2])
+                    .padding(2)
                     .style(button::text)
-                    .width(18)
-                    .into()
+                    .width(20)
+                    .height(20),
+                    if r.folded {
+                        "Show what is under this heading"
+                    } else {
+                        "Hide what is under this heading"
+                    },
+                )
             } else {
-                space::horizontal().width(18).into()
+                space::horizontal().width(20).into()
             };
             let title_spans = f.titles.get(r.index).map_or(&[][..], Vec::as_slice);
             let line = heading_line(h, title_spans, doc, self.today, ink);
@@ -4518,14 +4542,10 @@ impl App {
             }
             (Selected::Intro, _) => parts.push(
                 row![
-                    text(if doc.preamble().intro.is_some() {
-                        "Intro"
-                    } else {
-                        "Top of file"
-                    })
-                    .size(22)
-                    .font(bold())
-                    .width(Fill),
+                    text(crate::file::TOP_LABEL)
+                        .size(22)
+                        .font(bold())
+                        .width(Fill),
                     history_buttons(f),
                     edit_action()
                 ]
@@ -4642,7 +4662,7 @@ impl App {
                         button(text("Keep mine").size(13)).on_press(Message::KeepMine),
                         button(text(disk_label).size(13))
                             .on_press(Message::UseDisk)
-                            .style(button::secondary),
+                            .style(crate::style::outline),
                     ]
                     .spacing(8),
                 ]
@@ -4845,6 +4865,10 @@ fn parse_when(input: &str, today: NaiveDate) -> Result<Option<Timestamp>, ()> {
         let mut ts = Timestamp::parse(s).ok_or(())?;
         ts.active = true;
         return Ok(Some(ts));
+    }
+    // As the field shows it: `Sat 28 Nov 2026 09:30 · +1w` (S14 R13).
+    if let Some(org) = meta::from_words(s) {
+        return Timestamp::parse(&org).map(Some).ok_or(());
     }
     let lower = s.to_lowercase();
     let mut words = lower.split_whitespace();
@@ -5522,19 +5546,26 @@ mod tests {
         }
         let _ = a.update(Message::Agenda(AgendaMsg::Scope(Scope::Month)));
         let _ = a.update(Message::Agenda(AgendaMsg::ToggleTimeline));
+        // S06 R9: the month strip folds too, and is remembered.
+        let _ = a.update(Message::Agenda(AgendaMsg::ToggleMonths));
+        let _ = a.view();
         let _ = a.update(Message::Agenda(AgendaMsg::Next));
         assert_ne!(a.agenda_place.anchor, today);
         let _ = a.update(Message::Agenda(AgendaMsg::Today));
         assert_eq!(a.agenda_place.anchor, today);
         let saved = State::load(&state);
         assert_eq!(
-            (saved.agenda_scope, saved.timeline_closed),
-            (Scope::Month, true)
+            (
+                saved.agenda_scope,
+                saved.timeline_closed,
+                saved.months_closed
+            ),
+            (Scope::Month, true, true)
         );
         // A new run starts where this one left off.
         let b = app().with_state(Some(state));
         assert_eq!(b.agenda_place.scope, Scope::Month);
-        assert!(!b.agenda_place.timeline);
+        assert!(!b.agenda_place.timeline && !b.agenda_place.months);
         // The Settings panel's Agenda section writes [agenda].
         let _ = a.update(Message::Setting(Setting::Open));
         let _ = a.update(Message::Setting(Setting::Section(Section::Agenda)));
@@ -6043,7 +6074,7 @@ mod tests {
     fn capture_uses_the_editor_keys_and_asks_before_discarding() {
         let mut a = loaded("* one\n");
         let _ = a.update(Message::OpenCapture);
-        let label = |t: &blossom_vault::config::Template| format!("{} — {}", t.key, t.name);
+        let label = capture_editor::template_label;
         let todo = label(&a.template.templates[1]);
         let _ = a.update(Message::CaptureTemplate(todo));
         let entry = |a: &App| a.capture.as_ref().unwrap().entry();
@@ -6104,7 +6135,7 @@ mod tests {
         let (handle, sent) = crate::worker::Handle::recording();
         let mut a = loaded("* one\n");
         let _ = a.update(Message::Worker(Event::Ready(handle)));
-        let label = |t: &blossom_vault::config::Template| format!("{} — {}", t.key, t.name);
+        let label = capture_editor::template_label;
         let capture_file = |a: &mut App, sent: &crate::worker::Recorder| {
             let _ = a.update(Message::EditorAction(Action::Edit(Edit::Insert('x'))));
             let _ = a.update(Message::CaptureSave);
@@ -6613,10 +6644,14 @@ mod tests {
             text_of(&a),
             "* TODO [#A] buy milk  :home:errand:\nDEADLINE: <2026-11-24 Tue 09:30>\n"
         );
+        // Shown in words (S14 R13); Enter on it unchanged writes nothing.
         assert_eq!(
             a.file.as_ref().unwrap().inputs.deadline,
-            "<2026-11-24 Tue 09:30>"
+            "Tue 24 Nov 2026 09:30"
         );
+        let before = text_of(&a);
+        let _ = a.update(Message::Apply(Field::Deadline));
+        assert_eq!(text_of(&a), before);
         // An empty field clears the date (S14 R8).
         let _ = a.update(Message::Input(Field::Deadline, String::new()));
         let _ = a.update(Message::Apply(Field::Deadline));
@@ -6716,7 +6751,7 @@ mod tests {
         // S14 R5.
         let mut a = loaded("* one\n");
         let _ = a.update(Message::OpenCapture);
-        let label = |t: &blossom_vault::config::Template| format!("{} — {}", t.key, t.name);
+        let label = capture_editor::template_label;
         let todo = label(&a.template.templates[1]);
         let _ = a.update(Message::CaptureTemplate(todo));
         for c in "pay rent".chars() {

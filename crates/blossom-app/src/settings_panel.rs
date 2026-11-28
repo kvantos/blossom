@@ -501,7 +501,7 @@ fn agenda<'a>(s: &'a Settings, zones: &'a combo_box::State<String>) -> Element<'
                 button(text("Remove").size(12))
                     .on_press(send(Setting::RemoveZone(i)))
                     .padding([2, 8])
-                    .style(button::secondary),
+                    .style(crate::style::outline),
             ]
             .align_y(iced::Center)
             .into(),
@@ -534,7 +534,7 @@ fn notes<'a>(folder: Option<String>, config_path: Option<String>) -> Element<'a,
         button(text("Choose another folder…").size(13))
             .on_press(Message::PickFolder)
             .padding([4, 12])
-            .style(button::secondary)
+            .style(crate::style::outline)
             .into(),
         text("Blossom opens the folder you choose here every time it starts.")
             .size(12)
@@ -657,7 +657,7 @@ fn by_hand<'a>(m: ModelChoice, p: &Panel, s: &SearchState<'a>) -> Element<'a, Me
         .size(13),
     )
     .padding([4, 12])
-    .style(button::secondary);
+    .style(crate::style::outline);
     if !p.installing {
         install = install.on_press(send(Setting::Install));
     }
@@ -722,7 +722,7 @@ fn custom_fields<'a>(p: &'a Panel, saved: (&str, &str, &str)) -> Element<'a, Mes
             button(text("Choose…").size(13))
                 .on_press(send(Setting::PickCustom))
                 .padding([4, 10])
-                .style(button::secondary),
+                .style(crate::style::outline),
         ]
         .spacing(8)
         .align_y(iced::Center),

@@ -259,7 +259,8 @@ impl DiagramEditor {
             view: View::fit(&scene),
             scene,
             selected: None,
-            tool: Tool::Pen,
+            // Select first: a first click shouldn't draw (S15 R8, UX review F12).
+            tool: Tool::Select,
             color: 0,
             snap: true,
             text: None,
@@ -1433,7 +1434,7 @@ pub fn view(ed: &DiagramEditor) -> Widget<'_, Message> {
             button(text("Cancel").size(13))
                 .on_press(Message::DiagramCancel)
                 .padding([3, 10])
-                .style(button::secondary),
+                .style(crate::style::outline),
             button(text("Save").size(13))
                 .on_press(Message::DiagramSave)
                 .padding([3, 10]),
@@ -1571,6 +1572,12 @@ mod tests {
         )));
         ed.update(Edit::TextDone);
         assert_eq!(ed.scene.elements.len(), 2);
+    }
+
+    #[test]
+    fn starts_on_select() {
+        let ed = DiagramEditor::new("a.org".into(), None, None, Scene::new());
+        assert_eq!(ed.tool, Tool::Select);
     }
 
     #[test]

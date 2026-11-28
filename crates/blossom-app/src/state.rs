@@ -19,6 +19,8 @@ pub struct State {
     pub agenda_scope: crate::agenda::Scope,
     /// The agenda's timeline was closed.
     pub timeline_closed: bool,
+    /// The agenda's three-month strip was closed.
+    pub months_closed: bool,
     /// Notes folder → the files the agenda shows, when not all of them.
     pub agenda_files: BTreeMap<String, Vec<String>>,
     /// Notes folder → the sidebar's order, when not by name (S18 R1).

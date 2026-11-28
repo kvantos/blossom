@@ -253,7 +253,7 @@ pub fn status_view(status: &Status) -> Option<Element<'_, Message>> {
                 button(text("Cancel").size(12))
                     .on_press(Message::CancelDownload)
                     .padding([2, 8])
-                    .style(button::secondary),
+                    .style(crate::style::outline),
             ]
             .spacing(10)
             .align_y(iced::Center),
@@ -279,7 +279,7 @@ pub fn status_view(status: &Status) -> Option<Element<'_, Message>> {
             button(text("Try again").size(13))
                 .on_press(Message::RetryMeaning)
                 .padding([4, 12])
-                .style(button::secondary),
+                .style(crate::style::outline),
         ]
         .spacing(8)
         .into(),
@@ -410,7 +410,7 @@ fn note_row<'a>(n: &'a Note, terms: &[String], current: bool) -> Element<'a, Mes
     let r = &n.record;
     let mut title = row![].spacing(6).align_y(iced::Center);
     if r.is_intro() {
-        title = title.push(text("Top of file").size(12).style(dim));
+        title = title.push(text(crate::file::TOP_LABEL).size(12).style(dim));
     }
     if let Some(k) = &r.keyword {
         title = title.push(chip(

@@ -106,7 +106,7 @@ pub fn refile_view(p: &RefilePicker) -> Element<'_, Message> {
                 button(text("Cancel").size(13))
                     .on_press(Message::RefileCancel)
                     .padding([3, 10])
-                    .style(button::secondary),
+                    .style(crate::style::outline),
             ]
             .align_y(iced::Center),
         ]

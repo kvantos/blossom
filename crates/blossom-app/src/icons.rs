@@ -58,6 +58,10 @@ icon!(
 );
 icon!(CODE, r##"<path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5"/>"##);
 
+// Folding in the outline and the sidebar (S04 R9).
+icon!(CHEVRON_RIGHT, r##"<path d="M9 6l6 6-6 6"/>"##);
+icon!(CHEVRON_DOWN, r##"<path d="M6 9l6 6 6-6"/>"##);
+
 // The diagram editor's grid (S15).
 icon!(
     GRID,

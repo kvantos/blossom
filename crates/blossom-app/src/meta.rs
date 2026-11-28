@@ -12,8 +12,8 @@ use iced::{Element, Fill, Theme};
 use crate::app::{Field, Message, dim, with_hint};
 use crate::style::{self, Chip};
 
-/// "—" in the keyword and priority pickers: none.
-pub const NONE: &str = "—";
+/// "None" in the keyword and priority pickers (UX review F2).
+pub const NONE: &str = "None";
 
 /// Most tag suggestions shown.
 const SUGGESTIONS: usize = 8;
@@ -44,15 +44,78 @@ impl Inputs {
                 .planning
                 .scheduled
                 .as_ref()
-                .map_or_else(String::new, Timestamp::format),
+                .map_or_else(String::new, in_words),
             deadline: h
                 .planning
                 .deadline
                 .as_ref()
-                .map_or_else(String::new, Timestamp::format),
+                .map_or_else(String::new, in_words),
             ..Inputs::default()
         })
     }
+}
+
+/// A date as people write it (S14 R13, UX review F1): `Sat 28 Nov 2026`,
+/// `Sat 28 Nov 2026 09:30–10:00`; a repeater or warning cookie follows
+/// after a dot, as org writes it (`· +1w -2d`). A range or an inactive
+/// stamp keeps org's own form.
+#[must_use]
+pub fn in_words(ts: &Timestamp) -> String {
+    if ts.range_end.is_some() || !ts.active {
+        return ts.format();
+    }
+    let mut s = ts.date.format("%a %-d %b %Y").to_string();
+    if let Some(t) = ts.time {
+        s.push_str(&t.format(" %H:%M").to_string());
+        if let Some(e) = ts.end_time {
+            s.push_str(&e.format("–%H:%M").to_string());
+        }
+    }
+    // The cookies, exactly as org writes them.
+    let org = ts.format();
+    let inner = org.trim_start_matches('<').trim_end_matches('>');
+    let cookies: Vec<&str> = inner
+        .split_whitespace()
+        .filter(|w| w.starts_with(['+', '-', '.']) && w.len() > 1)
+        .collect();
+    if !cookies.is_empty() {
+        s.push_str(" · ");
+        s.push_str(&cookies.join(" "));
+    }
+    s
+}
+
+/// [`in_words`] read back into org's form, `<2026-11-28 Sat 09:30 +1w>`;
+/// `None` when `s` isn't written that way. The weekday may be left out.
+#[must_use]
+pub fn from_words(s: &str) -> Option<String> {
+    let (main, cookies) = s.split_once('·').map_or((s, ""), |(m, c)| (m, c));
+    let words: Vec<&str> = main.split_whitespace().collect();
+    // Weekday optional: `Sat 28 Nov 2026` or `28 Nov 2026`.
+    let start = usize::from(words.first().is_some_and(|w| w.parse::<u32>().is_err()));
+    let date_words = words.get(start..start + 3)?;
+    let date = NaiveDate::parse_from_str(&date_words.join(" "), "%d %b %Y").ok()?;
+    let mut org = format!("<{}", date.format("%Y-%m-%d %a"));
+    if let Some(time) = words.get(start + 3) {
+        let (from, to) = time
+            .split_once(['–', '-'])
+            .map_or((*time, None), |(a, b)| (a, Some(b)));
+        let from = NaiveTime::parse_from_str(from, "%H:%M").ok()?;
+        org.push_str(&from.format(" %H:%M").to_string());
+        if let Some(to) = to {
+            let to = NaiveTime::parse_from_str(to, "%H:%M").ok()?;
+            org.push_str(&to.format("-%H:%M").to_string());
+        }
+    }
+    if words.len() > start + 4 {
+        return None;
+    }
+    for c in cookies.split_whitespace() {
+        org.push(' ');
+        org.push_str(c);
+    }
+    org.push('>');
+    Some(org)
 }
 
 /// The month calendar under a date field (R7).
@@ -219,6 +282,7 @@ pub fn view<'a>(p: &Panel<'a>) -> Element<'a, Message> {
         priorities.push(x.clone());
     }
     let top = row![
+        text("Status").size(12).style(dim),
         with_hint(
             pick_list(
                 keywords,
@@ -229,6 +293,7 @@ pub fn view<'a>(p: &Panel<'a>) -> Element<'a, Message> {
             .padding([3, 8]),
             "The status: TODO, DONE… or none",
         ),
+        text("Priority").size(12).style(dim),
         with_hint(
             pick_list(
                 priorities,
@@ -539,6 +604,36 @@ mod tests {
         assert_eq!(suggestions(&all, "ho", &[]), ["homework", "home"]);
         assert_eq!(suggestions(&all, "ho", &["home".into()]), ["homework"]);
         assert_eq!(suggestions(&all, "home", &[]), ["homework"], "not itself");
+    }
+
+    #[test]
+    fn dates_in_words_and_back() {
+        // S14 R13.
+        let ts = |s: &str| Timestamp::parse(s).unwrap();
+        for (org, words) in [
+            ("<2026-11-28 Sat>", "Sat 28 Nov 2026"),
+            ("<2026-11-28 Sat 09:30>", "Sat 28 Nov 2026 09:30"),
+            (
+                "<2026-11-28 Sat 09:30-10:00>",
+                "Sat 28 Nov 2026 09:30–10:00",
+            ),
+            ("<2026-11-28 Sat +1w -2d>", "Sat 28 Nov 2026 · +1w -2d"),
+            (
+                "<2026-11-28 Sat 07:00 .+1d>",
+                "Sat 28 Nov 2026 07:00 · .+1d",
+            ),
+        ] {
+            assert_eq!(in_words(&ts(org)), words);
+            assert_eq!(from_words(words).as_deref(), Some(org), "{words}");
+        }
+        // Org's own form stays for ranges and inactive stamps.
+        assert_eq!(in_words(&ts("[2026-11-28 Sat]")), "[2026-11-28 Sat]");
+        assert_eq!(
+            from_words("28 Nov 2026").as_deref(),
+            Some("<2026-11-28 Sat>")
+        );
+        assert_eq!(from_words("tomorrow"), None);
+        assert_eq!(from_words("2026-11-28"), None);
     }
 
     #[test]

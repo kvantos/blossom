@@ -31,7 +31,8 @@ The `blossom` window: a top bar of icons, a sidebar listing the `.org` files, th
 - [x] On startup open the last open file, else `inbox.org`, else nothing.
 
 - [x] Quit saves everything (user 2026-11-27): Ctrl+Q (Linux) and ⌘Q quit through the close button's path; macOS's Quit menu item, which ends the process without telling the app, is covered by an exit hook.
-- [ ] UX review fixes → R8, R9, R10, R11, R12
+- [x] UX review fixes (2026-11-28) → R8, R9, R10, R11
+- [ ] UX review fixes → R12
 
 ## Design
 

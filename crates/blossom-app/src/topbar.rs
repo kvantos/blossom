@@ -21,9 +21,10 @@ use crate::style;
 #[serde(rename_all = "lowercase")]
 pub enum Labels {
     /// No labels; a hint on hover.
-    #[default]
     None,
-    /// Under each icon.
+    /// Under each icon: the default, so a first-time user sees what each
+    /// icon does (S04 R11, user 2026-11-28).
+    #[default]
     Below,
     /// Beside each icon.
     Beside,

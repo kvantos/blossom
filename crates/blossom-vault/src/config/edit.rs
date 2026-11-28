@@ -82,8 +82,8 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 # The editor's size in pixels, 10 to 28.
 # editor_size = 14
 
-# Names in the top bar: none (icons only, a hint on hover), below or beside the icons.
-# top_bar_labels = "none"
+# Names in the top bar: below the icons, beside them, or none (icons only, a hint on hover).
+# top_bar_labels = "below"
 
 [editor]
 # Emacs keys in the note editor: C-f C-b C-n C-p, C-a C-e, M-f M-b, C-d M-d M-DEL,

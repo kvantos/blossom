@@ -45,7 +45,8 @@ Editing and capturing look and work the same, the buttons say what they do, and 
 - [x] Date picker; × buttons gone; empty field + Enter or "No date" clears; keyboard → R7–R9
 - [x] Tag chips with ×, suggestions from the folder's tags (`worker::Event::Tags`), refused characters with a hint → R10–R12
 - [x] Tests: `format::tests::heading_levels`, `meta::tests` (typing tags, suggestions, picker steps and repeaters), app tests (chips and suggestions, date picker, capture's panel, metadata panel). Screenshot hook `BLOSSOM_SCREENSHOT_PICKER=1`.
-- [ ] UX review fixes → R13, R14, R15
+- [x] UX review fixes (2026-11-28) → R13, R14
+- [ ] UX review fixes → R15
 
 ## As built (2026-11-28)
 - `meta.rs` holds the panel (`Panel`, `Inputs`, `DatePicker`, `PickerMsg`); the read view, the section editor and capture all use it. Its edits go through `App::edit_heading`, which sends them to capture's entry while capture is open, else to the open file's heading.

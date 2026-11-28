@@ -390,10 +390,17 @@ impl OpenFile {
     }
 }
 
-/// Whether the file has anything before its first heading.
-fn has_top(doc: &Document) -> bool {
-    !doc.top_range().is_empty() || doc.headings().is_empty()
+/// Whether the outline lists the text before the first heading: when
+/// there is some besides `#+` keywords, or when the file has no headings
+/// (where writing starts). A file with only `#+TITLE:` above its headings
+/// doesn't show an entry that opens next to nothing (S04 R8, UX review F4).
+#[must_use]
+pub fn has_top(doc: &Document) -> bool {
+    doc.preamble().intro.is_some() || doc.headings().is_empty()
 }
+
+/// What the outline and reader call the text before the first heading.
+pub const TOP_LABEL: &str = "Notes at the top";
 
 /// A heading title's inline markup as spans.
 #[must_use]
@@ -412,6 +419,16 @@ pub fn title_spans(title: &str) -> Vec<Span> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_top_is_listed_only_with_text() {
+        // S04 R8 (UX review F4).
+        let d = |s: &str| Document::parse(s, blossom_core::Keywords::default());
+        assert!(!has_top(&d("#+TITLE: Garden\n* Plant\n")));
+        assert!(has_top(&d("Some notes first.\n* Plant\n")));
+        assert!(has_top(&d("")), "an empty file: where writing starts");
+        assert!(has_top(&d("#+TITLE: Only a title\n")));
+    }
     use blossom_core::Keywords;
 
     fn doc(s: &str) -> Document {

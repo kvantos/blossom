@@ -36,7 +36,8 @@ See what is planned: an "Ongoing" timeline for things with a start and an end, a
 - [x] Agenda file filter: all files or a chosen set, from a menu; the choice is remembered.
 - [x] Agenda details left from the sketch (user 2026-11-27): week ticks on the Quarter timeline (month labels kept), quarter lines in Year, a flag at a DEADLINE on the bar's end.
 - [x] Agenda keyboard (user 2026-11-27): Tab / Shift+Tab and ↑ ↓ move a highlight through the items (timeline bars, then the calendar day by day); Enter shows the item's card, Enter again opens the heading; Esc hides the card, a second Esc clears the highlight.
-- [ ] UX review fixes → R9, R10
+- [x] UX review fixes (2026-11-28) → R9
+- [ ] UX review fixes → R10
 
 ## Design
 

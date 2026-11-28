@@ -75,6 +75,8 @@ pub enum AgendaMsg {
     Jump(NaiveDate, Option<Scope>),
     /// Open or close the timeline.
     ToggleTimeline,
+    /// Open or close the three-month strip.
+    ToggleMonths,
     /// Open or close the file menu.
     FilesMenu,
     /// Show every file (or, unticked, none).
@@ -94,6 +96,7 @@ pub enum Target {
 
 /// Where the agenda is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent open/closed states
 pub struct Place {
     /// Week, month, quarter or year.
     pub scope: Scope,
@@ -101,6 +104,8 @@ pub struct Place {
     pub anchor: NaiveDate,
     /// The timeline is open.
     pub timeline: bool,
+    /// The three-month strip is open (S06 R9).
+    pub months: bool,
     /// The file menu is open.
     pub menu: bool,
     /// The item the keyboard is on.
@@ -117,6 +122,7 @@ impl Place {
             scope,
             anchor: today,
             timeline,
+            months: true,
             menu: false,
             focus: None,
             card: false,
@@ -138,6 +144,7 @@ impl Place {
                 }
             }
             AgendaMsg::ToggleTimeline => self.timeline = !self.timeline,
+            AgendaMsg::ToggleMonths => self.months = !self.months,
             AgendaMsg::FilesMenu => self.menu = !self.menu,
             // The app keeps the chosen files.
             AgendaMsg::AllFiles(_) | AgendaMsg::File(..) => {}
@@ -436,7 +443,36 @@ pub fn focus_ring(theme: &Theme) -> iced::Border {
 fn upper<'a>(cal: &'a Calendar, v: &View<'a>) -> Vec<Element<'a, Message>> {
     let mut parts: Vec<Element<'a, Message>> = Vec::new();
     if let Some(months) = v.place.strip() {
-        parts.push(month::strip(months, cal, v));
+        // Folds to one line, like the timeline, so the week's hours get
+        // the room (S06 R9, UX review F9).
+        let open = v.place.months;
+        let label = format!("{} – {}", months[0].format("%B"), months[2].format("%B %Y"));
+        parts.push(
+            button(
+                row![
+                    crate::icons::view(
+                        if open {
+                            &crate::icons::CHEVRON_DOWN
+                        } else {
+                            &crate::icons::CHEVRON_RIGHT
+                        },
+                        14.0,
+                        false
+                    ),
+                    text("Months").size(13).font(bold()),
+                    text(label).size(12).style(dim),
+                ]
+                .spacing(8)
+                .align_y(iced::Center),
+            )
+            .on_press(Message::Agenda(AgendaMsg::ToggleMonths))
+            .padding([4, 6])
+            .style(button::text)
+            .into(),
+        );
+        if open {
+            parts.push(month::strip(months, cal, v));
+        }
         parts.push(rule::horizontal(1).into());
     }
     parts.push(timeline::view(cal, v));
@@ -523,7 +559,7 @@ fn toolbar<'a>(v: &View<'a>) -> Element<'a, Message> {
         button(text(label).size(13))
             .on_press(send(m))
             .padding([3, 10])
-            .style(button::secondary)
+            .style(crate::style::outline)
     };
     let scopes = row(Scope::ALL.map(|s| {
         button(text(s.label()).size(13))

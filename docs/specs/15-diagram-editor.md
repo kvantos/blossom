@@ -33,7 +33,8 @@ The diagram editor is readable in every theme and works like other drawing tools
 - [x] On-canvas text box: Text tool click (new, or an existing text), double-click a text or shape (label), Enter on the selection; Esc, Ctrl/Cmd+Enter or a click elsewhere finishes; empty text adds nothing or removes the text → R5, R6
 - [x] Markdown in `|md … |` blocks on the canvas and in the SVG (`md.rs`) → R7
 - [x] Tests: `draw::tests::{text_is_typed_on_the_canvas, zoom_to_fit_and_back}`, `md::tests`, `excalidraw::tests::markdown_blocks_become_styled_svg`, the contrast test; checked by screenshot (light and dark) and by the generated SVG.
-- [ ] UX review fixes → R8, R9, R10
+- [x] UX review fixes (2026-11-28) → R8
+- [ ] UX review fixes → R9, R10
 
 ## As built (2026-11-28)
 - The grid dots existed already but every 20 units; now every 10 as the spec says. "Fit" used to only reset the zoom; Zoom to fit now fits the drawing into the canvas (never above 100 %), using the canvas size remembered at the last draw.

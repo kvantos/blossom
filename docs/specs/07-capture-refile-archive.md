@@ -1,6 +1,6 @@
 # S07 Capture, refile and archive
 
-Status: **Done; review fixes open** (0.2.0–0.3.0). Follow-up work: [S13](13-items-across-files.md).
+Status: **Done** (0.2.0–0.3.0). Follow-up work: [S13](13-items-across-files.md).
 
 ## Goal
 Add new entries quickly from templates, and move headings to another place or to the archive, with Undo.
@@ -19,7 +19,7 @@ Add new entries quickly from templates, and move headings to another place or to
 - [x] Refile and archive with undo.
 
 - [x] Capture opens the normal editor on the filled-in template (cursor at `%?`) instead of the small panel; saving files the entry, cancelling discards it.
-- [ ] UX review fixes → R5
+- [x] UX review fixes (2026-11-28) → R5
 
 ## Design
 

@@ -213,7 +213,15 @@ pub fn view<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
     };
     let header = button(
         row![
-            text(if v.place.timeline { "▾" } else { "▸" }).size(12),
+            crate::icons::view(
+                if v.place.timeline {
+                    &crate::icons::CHEVRON_DOWN
+                } else {
+                    &crate::icons::CHEVRON_RIGHT
+                },
+                14.0,
+                false
+            ),
             text("Ongoing").size(13).font(bold()),
             text(line).size(12).style(dim),
         ]
