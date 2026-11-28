@@ -2325,7 +2325,9 @@ impl App {
                 s.clicks += 1;
                 self.update(Message::SetKeyword(k)).chain(settle())
             }
-            step @ (Step::MoveTo(_) | Step::Expect(..)) => self.script_waiting(step),
+            step @ (Step::MoveTo(_) | Step::Expect(..) | Step::ExpectResult(_)) => {
+                self.script_waiting(step)
+            }
             Step::Key(spec) => {
                 s.keys += 1;
                 match script::key(&spec) {
@@ -2550,6 +2552,22 @@ impl App {
                     return script_after(Duration::from_millis(100));
                 }
                 fail(self, format!("{file} doesn't contain \"{text}\""))
+            }
+            Step::ExpectResult(title) => {
+                let found = self
+                    .search
+                    .as_ref()
+                    .is_some_and(|r| r.notes.iter().any(|n| n.record.title == title));
+                if found {
+                    s.tries = 0;
+                    return script_after(Duration::from_millis(50));
+                }
+                if s.tries < 600 {
+                    s.tries += 1;
+                    s.pos -= 1;
+                    return script_after(Duration::from_millis(100));
+                }
+                fail(self, format!("\"{title}\" isn't among the results"))
             }
             _ => Task::none(),
         }

@@ -1,0 +1,11 @@
+# Find a note by what it means, not its words, and open it (S16).
+# needs: meaning model
+click "Search"
+click "Meaning"
+field search "vegetables to sow in spring"
+expect result "Seed list"
+shot results
+key down
+shot opened
+key escape
+quit

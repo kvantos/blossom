@@ -23,6 +23,7 @@
 //! wait 300ms
 //! shot step-2                    # a screenshot
 //! expect file inbox.org contains "DEADLINE: <"
+//! expect result "Plant the tomatoes"  # among the search results
 //! quit
 //! ```
 //!
@@ -74,6 +75,9 @@ pub enum Step {
     Shot(String),
     /// A file (vault-relative) must contain a text, within 3 s.
     Expect(String, String),
+    /// A heading with this title must be among the search results, within
+    /// 60 s (search by meaning first loads its model and reads the notes).
+    ExpectResult(String),
     /// Close the app.
     Quit,
 }
@@ -213,7 +217,12 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 [f, file, c, text] if f == "file" && c == "contains" => {
                     Step::Expect(file.clone(), text.clone())
                 }
-                _ => return Err(bad("expects: expect file NAME contains \"TEXT\"")),
+                [r, title] if r == "result" => Step::ExpectResult(title.clone()),
+                _ => {
+                    return Err(bad(
+                        "expects: expect file NAME contains \"TEXT\" or expect result \"TITLE\"",
+                    ));
+                }
             },
             "quit" => Step::Quit,
             _ => return Err(bad("unknown step")),
@@ -365,6 +374,10 @@ mod tests {
             ]
         );
         assert!(parse("drag 100 to 2,3").is_err());
+        assert_eq!(
+            parse("expect result \"Seed list\"").unwrap(),
+            [Step::ExpectResult("Seed list".into())]
+        );
         assert!(parse("over \"x\"").is_err());
     }
 }
