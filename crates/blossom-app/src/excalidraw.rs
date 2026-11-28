@@ -530,6 +530,19 @@ impl Element {
     /// Sets a text element's text and estimated size.
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
+        // A Markdown block is as large as it is drawn (S15 R7).
+        if let Some(lines) = crate::md::parse(text) {
+            self.width = lines
+                .iter()
+                .map(|l| crate::md::line_width(l, self.font_size))
+                .fold(0.0, f32::max);
+            self.height = lines
+                .iter()
+                .map(|l| crate::md::line_size(l, self.font_size) * self.line_height)
+                .sum();
+            self.changed = true;
+            return;
+        }
         let widest = self
             .lines()
             .iter()
@@ -599,6 +612,11 @@ impl Element {
 
     /// Lists `id` (an arrow) in `boundElements`.
     fn add_bound(&mut self, id: &str) {
+        self.add_bound_as(id, "arrow");
+    }
+
+    /// Lists `id` in `boundElements` as `kind` (`arrow` or `text`).
+    fn add_bound_as(&mut self, id: &str, kind: &str) {
         if self.is_bound(id) {
             return;
         }
@@ -607,9 +625,20 @@ impl Element {
             *list = json!([]);
         }
         if let Some(a) = list.as_array_mut() {
-            a.push(json!({"id": id, "type": "arrow"}));
+            a.push(json!({"id": id, "type": kind}));
             self.changed = true;
         }
+    }
+
+    /// Makes this text the label of shape `container`: centred in it, as
+    /// Excalidraw draws labels.
+    fn make_label(&mut self, container: &str) {
+        self.container = Some(container.to_string());
+        self.text_align = "center".into();
+        self.raw.insert("containerId".into(), json!(container));
+        self.raw.insert("textAlign".into(), json!("center"));
+        self.raw.insert("verticalAlign".into(), json!("middle"));
+        self.changed = true;
     }
 
     /// Drops `id` from `boundElements`.
@@ -888,6 +917,54 @@ impl Scene {
             return None;
         }
         self.elements.iter().position(|e| e.id == id)
+    }
+
+    /// Text element `i` gets `text`; a label is centred in its shape again.
+    /// Empty text removes the element (S15 R5, R6).
+    pub fn set_text(&mut self, i: usize, text: &str) {
+        if text.trim().is_empty() {
+            self.remove(&[i]);
+            return;
+        }
+        let Some(e) = self.elements.get_mut(i) else {
+            return;
+        };
+        e.set_text(text);
+        let container = e.container.clone();
+        if let Some(c) = container {
+            self.centre_label(i, &c);
+        }
+    }
+
+    /// A new label `text` for shape `shape` (S15 R6), in `stroke`.
+    pub fn add_label(&mut self, shape: usize, text: &str, stroke: &str) {
+        let Some(id) = self.elements.get(shape).map(|s| s.id.clone()) else {
+            return;
+        };
+        if text.trim().is_empty() || id.is_empty() {
+            return;
+        }
+        let mut e = Element::new(Kind::Text, 0.0, 0.0, stroke);
+        e.set_text(text);
+        e.make_label(&id);
+        let label = e.id.clone();
+        self.elements[shape].add_bound_as(&label, "text");
+        self.elements.push(e);
+        let i = self.elements.len() - 1;
+        self.centre_label(i, &id);
+    }
+
+    /// Puts label `i` in the middle of shape `container`.
+    fn centre_label(&mut self, i: usize, container: &str) {
+        let Some((x0, y0, x1, y1)) = self.index_of(container).map(|k| self.elements[k].bounds())
+        else {
+            return;
+        };
+        if let Some(e) = self.elements.get_mut(i) {
+            e.x = f32::midpoint(x0, x1) - e.width / 2.0;
+            e.y = f32::midpoint(y0, y1) - e.height / 2.0;
+            e.changed = true;
+        }
     }
 
     /// Indexes of element `i` and the text labelling it (`containerId`).
@@ -1384,6 +1461,48 @@ fn linear_svg(e: &Element, stroke: &str) -> String {
     body
 }
 
+/// A Markdown block as SVG: a `<text>` per line, `<tspan>`s for the
+/// styles (S15 R7). Viewers lay the runs out themselves.
+fn md_svg(
+    e: &Element,
+    lines: &[crate::md::Line],
+    anchor: &str,
+    tx: f32,
+    y0: f32,
+    family: &str,
+) -> String {
+    let mut body = String::new();
+    let mut top = y0;
+    for line in lines {
+        let size = crate::md::line_size(line, e.font_size);
+        let step = size * e.line_height;
+        let _ = write!(
+            body,
+            "<text x=\"{}\" y=\"{}\" font-family=\"{family}\" font-size=\"{}\" text-anchor=\"{anchor}\" fill=\"{}\" xml:space=\"preserve\">",
+            n(tx),
+            n(top + step / 2.0 + size * 0.35),
+            n(size),
+            xml_attr(&e.stroke),
+        );
+        for r in &line.runs {
+            let mut attrs = String::new();
+            if r.bold {
+                attrs.push_str(" font-weight=\"bold\"");
+            }
+            if r.italic {
+                attrs.push_str(" font-style=\"italic\"");
+            }
+            if r.code {
+                attrs.push_str(" font-family=\"monospace\"");
+            }
+            let _ = write!(body, "<tspan{attrs}>{}</tspan>", xml_text(&r.text));
+        }
+        body.push_str("</text>");
+        top += step;
+    }
+    body
+}
+
 /// The lines of a text element.
 fn text_svg(e: &Element) -> String {
     let mut body = String::new();
@@ -1398,6 +1517,9 @@ fn text_svg(e: &Element) -> String {
     } else {
         "Helvetica, Arial, sans-serif"
     };
+    if let Some(lines) = crate::md::parse(&e.text) {
+        return md_svg(e, &lines, anchor, tx, y0, family);
+    }
     let step = e.font_size * e.line_height;
     for (i, line) in e.lines().iter().enumerate() {
         // A handful of lines.
@@ -1608,6 +1730,37 @@ mod tests {
         assert_eq!(els.len(), 4);
         assert_eq!(els[2], json!({"no": "type"}));
         assert_eq!(els[3], json!(42));
+    }
+
+    #[test]
+    fn markdown_blocks_become_styled_svg() {
+        // S15 R7: only inside |md … |; the source keeps the text as typed.
+        let mut scene = Scene::new();
+        let mut md = Element::new(Kind::Text, 0.0, 0.0, COLORS[0]);
+        md.set_text("|md\n# Plan\n**Server** uses `api`\n|");
+        let mut plain = Element::new(Kind::Text, 0.0, 80.0, COLORS[0]);
+        plain.set_text("**as typed**");
+        scene.elements.push(md);
+        scene.elements.push(plain);
+        let svg = to_svg(&scene);
+        assert!(
+            svg.contains("<tspan font-weight=\"bold\">Server</tspan>"),
+            "{svg}"
+        );
+        assert!(
+            svg.contains("<tspan font-family=\"monospace\">api</tspan>"),
+            "{svg}"
+        );
+        assert!(
+            svg.contains(">Plan</tspan>") && !svg.contains("|md"),
+            "{svg}"
+        );
+        assert!(
+            svg.contains("**as typed**"),
+            "plain text stays as typed: {svg}"
+        );
+        let json = scene.elements[0].to_json();
+        assert_eq!(json["text"], "|md\n# Plan\n**Server** uses `api`\n|");
     }
 
     #[test]

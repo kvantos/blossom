@@ -19,6 +19,7 @@ mod format;
 mod icons;
 mod keys;
 mod log;
+mod md;
 mod meaning;
 mod menu;
 mod meta;

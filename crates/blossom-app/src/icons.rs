@@ -58,6 +58,12 @@ icon!(
 );
 icon!(CODE, r##"<path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5"/>"##);
 
+// The diagram editor's grid (S15).
+icon!(
+    GRID,
+    r##"<circle cx="6" cy="6" r="1.2"/><circle cx="12" cy="6" r="1.2"/><circle cx="18" cy="6" r="1.2"/><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/><circle cx="6" cy="18" r="1.2"/><circle cx="12" cy="18" r="1.2"/><circle cx="18" cy="18" r="1.2"/>"##
+);
+
 // Dates and the read view's actions (S14).
 icon!(
     CALENDAR,

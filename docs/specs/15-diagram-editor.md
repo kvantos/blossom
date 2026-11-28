@@ -1,6 +1,6 @@
 # S15 Diagram editor: colours, grid, zoom, pan, text on the canvas
 
-Status: **Draft** (from inbox, 2026-11-27). Builds on [S08](08-images-diagrams.md).
+Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S08](08-images-diagrams.md).
 
 ## Goal
 The diagram editor is readable in every theme and works like other drawing tools: text typed on the canvas, panning by dragging, a visible grid.
@@ -21,15 +21,22 @@ The diagram editor is readable in every theme and works like other drawing tools
 - R7: detect `|md … |` (trimmed text; the markers aren't drawn), then a small parser for the forms listed; the canvas draws runs with the matching font weight/style; the SVG uses `<tspan font-weight="bold">` etc. Text without the markers takes the existing plain path, unchanged.
 
 ## Tasks
-- [ ] Icon contrast fix and test → R1
-- [ ] Snap to grid toggle with icon and grid dots → R2
-- [ ] Zoom group, menu and shortcuts → R3
-- [ ] Middle-drag, Space+drag, Ctrl/Cmd+drag panning, hand cursor → R4
-- [ ] On-canvas text box: new text, edit text, labels → R5, R6
-- [ ] Markdown in `|md … |` blocks → R7
+- [x] Unchosen tool buttons are plain (text colour on the page), the chosen one the accent colour; contrast test `style::tests::tool_buttons_are_readable` → R1
+- [x] Snap to grid toggle with a grid icon; dots every 10 units, every 50 when closer than 8 px, none below that → R2
+- [x] Zoom group − / % / +, the % opens Zoom to fit drawing / Zoom to 100 %; Ctrl/Cmd+0, +1, =, - → R3
+- [x] Middle-drag, Space+drag, Ctrl/Cmd+drag pan; open hand while Space or Ctrl/Cmd is held, closed while dragging → R4
+- [x] On-canvas text box: Text tool click (new, or an existing text), double-click a text or shape (label), Enter on the selection; Esc, Ctrl/Cmd+Enter or a click elsewhere finishes; empty text adds nothing or removes the text → R5, R6
+- [x] Markdown in `|md … |` blocks on the canvas and in the SVG (`md.rs`) → R7
+- [x] Tests: `draw::tests::{text_is_typed_on_the_canvas, zoom_to_fit_and_back}`, `md::tests`, `excalidraw::tests::markdown_blocks_become_styled_svg`, the contrast test; checked by screenshot (light and dark) and by the generated SVG.
+
+## As built (2026-11-28)
+- The grid dots existed already but every 20 units; now every 10 as the spec says. "Fit" used to only reset the zoom; Zoom to fit now fits the drawing into the canvas (never above 100 %), using the canvas size remembered at the last draw.
+- The text box is a `text_editor` in a layer over the canvas, at the text's place and size, on a light background with a blue frame so it reads on any drawing. While it is open the app's diagram keys (Delete, undo) are left to it. Labels are made the Excalidraw way: the text gets `containerId`, `textAlign: center`, `verticalAlign: middle`, and the shape lists it in `boundElements` as `text`; labels are re-centred when their text changes.
+- Markdown runs are measured with the canvas's own fonts for drawing; an element's stored width and height use the usual estimate. In the SVG each line is a `<text>` with `<tspan>`s, so viewers lay the runs out themselves.
+- Panning with Ctrl+drag is kept as asked; Space+drag and middle-drag are there too, as the Haiku guidelines advise against modifier-drag as the only way.
 
 ## Open questions
-1. Ctrl+drag pans as asked. The Haiku guidelines advise against modifier+drag because people find it hard, so Space+drag and middle-drag are offered too. Keep all three? (No answer yet; building all three unless the user says otherwise.)
+None (all three ways to pan were built; say if one should go).
 
 ## Decisions
 - 2026-11-27 (inbox): readable icons; snap to grid; rename Fit; Ctrl/Cmd+drag pans with a hand cursor; text typed directly on the canvas, finished by clicking elsewhere; editing existing text; Markdown in text (asked, see question 1).

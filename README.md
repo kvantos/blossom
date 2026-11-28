@@ -222,6 +222,18 @@ calendar button (arrows move, Enter picks, **No date** clears). The level
 picker in the formatting toolbar turns the line into Heading 1, 2, … or
 plain text.
 
+### Diagrams
+
+**Diagram…** above a note draws a diagram and links it there; **Edit diagram**
+under a diagram opens it again. Diagrams are saved as an Excalidraw file
+plus an SVG beside it, so Emacs, GitHub and Excalidraw can show or edit them.
+Click with the Text tool to type right on the canvas; double-click a text or
+a shape to edit its text or label; Esc or a click elsewhere finishes. Text
+written as `|md **bold**, *italic*, `code`|` is drawn as Markdown (also
+`# heading` lines and `- ` bullets); other text is shown as typed. The wheel
+or Space+drag (or the middle button, or Ctrl+drag) moves around, Ctrl+wheel
+zooms, and the % button zooms to fit the drawing or back to 100 %.
+
 ### Agenda
 
 **Agenda** in the top bar shows a week (an hour grid), a month, a quarter or

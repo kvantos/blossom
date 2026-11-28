@@ -396,6 +396,19 @@ mod tests {
     }
 
     #[test]
+    fn tool_buttons_are_readable() {
+        // S15 R1: a chosen tool is its icon and name on the accent colour;
+        // the others are on the page's background (text contrast, above).
+        for colours in Colours::ALL {
+            for mode in [Mode::Light, Mode::Dark] {
+                let p = theme(colours, mode).extended_palette().primary;
+                let c = contrast(p.base.text, p.base.color);
+                assert!(c >= 4.5, "{colours:?} {mode:?}: chosen tool contrast {c}");
+            }
+        }
+    }
+
+    #[test]
     fn every_theme_has_readable_text() {
         for colours in Colours::ALL {
             for mode in [Mode::Light, Mode::Dark] {

@@ -1,6 +1,6 @@
 # S16 Search by meaning: relevance, results view, more models
 
-Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). One check left: `multilingual-e5-base` loading with real weights (see As built). Builds on [S09](09-search.md).
+Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S09](09-search.md).
 
 ## Goal
 Search by meaning finds what you meant and leaves out what's unrelated. You can go back and forth between the results and the notes, and use models other than the two built in.
@@ -46,7 +46,7 @@ Search by meaning finds what you meant and leaves out what's unrelated. You can 
 - R1, measured: on the user's notes (11 headings, `multilingual-e5-small`), "diagram" scored every heading between 0.766 and 0.813 and the old search showed all 11. The two top ones were right ("semantic search" mentions diagrams, "editor update" lists the diagram tool's items); the other nine were noise filling a fixed-length list.
 - R2, the rule: a note is kept when its score is at least one standard deviation above the average of all scored notes, or when it holds every query word (those come first). With fewer than 4 notes everything is kept. Per-model numbers were dropped: e5's and bge's score bands differ and move with the folder, while "stands out from the rest" holds for both. Results on the user's notes after the change: "diagram" → the 2 right headings; "keyboard shortcuts" → the keybindings note; "configuration file" → the 2 config notes; "pop-up notifications" → the pop-up note.
 - R4: the relevance set passes with `multilingual` (the user's model) and `english-mini`. Its "money" case became "monthly bills": MiniLM answered "money" with the budget meeting note, a fair reading of a vague word. Its must-not list for that case dropped "Call the dentist", which says "next month".
-- R9 checks: `english-mini` was downloaded, checksum-checked, loaded and run end to end; `english-base` downloaded and passed its checksums, and its relevance set wasn't run before its files were removed; `multilingual-e5-base` (1.1 GB) wasn't fully downloaded (the scratch space ran out), so loading it through `XLMRobertaModel` is checked only against its weight names (read from the safetensors header: they match candle's) and still needs one real run.
+- R9 checks: `english-mini` was downloaded, checksum-checked, loaded and run end to end; `english-base` downloaded and passed its checksums, and its relevance set wasn't run before its files were removed; `multilingual-e5-base` (1.1 GB) was then downloaded into `~/.cache/blossom-test` (removed afterwards): checksums passed, it loads through `XLMRobertaModel`, finds the same two headings for "diagram" on the user's notes, and passes the relevance set (2026-11-28).
 - R10: checked end to end by pointing `custom_path` at the user's `multilingual-e5-small` folder with `query: ` / `passage: `: the same results as the built-in model. The custom id hashes `config.json`, `tokenizer.json`, the weights' size and the prefixes.
 
 ## Open questions

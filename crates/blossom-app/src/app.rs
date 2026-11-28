@@ -1463,7 +1463,12 @@ impl App {
             }
             Message::Diagram(edit) => {
                 if let Some(d) = &mut self.diagram {
+                    let closed = d.text.is_none();
                     d.update(edit);
+                    // The text box takes the keys as soon as it opens.
+                    if closed && d.text.is_some() {
+                        return iced::widget::operation::focus(draw::TEXT_BOX);
+                    }
                 }
             }
             Message::DiagramSave => {
@@ -3284,8 +3289,14 @@ impl App {
         if let Some(task) = self.early_key(key, *modifiers) {
             return task;
         }
+        if self.diagram.as_ref().is_some_and(|d| d.text.is_some()) {
+            // Typing on the canvas: the text box has the keys.
+            return Task::none();
+        }
         if self.diagram.is_some() {
             let edit = match key.as_ref() {
+                // Enter edits the selected text or shape label (S15 R6).
+                Key::Named(keyboard::key::Named::Enter) => Some(draw::Edit::TextOpenSelected),
                 Key::Named(keyboard::key::Named::Delete | keyboard::key::Named::Backspace) => {
                     Some(draw::Edit::Delete)
                 }
@@ -3299,6 +3310,15 @@ impl App {
                 }
                 Key::Character(c) if modifiers.command() && c.eq_ignore_ascii_case("y") => {
                     Some(draw::Edit::Redo)
+                }
+                // Zoom keys (S15 R3).
+                Key::Character(c) if modifiers.command() && c == "0" => Some(draw::Edit::ZoomFit),
+                Key::Character(c) if modifiers.command() && c == "1" => Some(draw::Edit::Zoom100),
+                Key::Character(c) if modifiers.command() && matches!(c, "=" | "+") => {
+                    Some(draw::Edit::ZoomStep(1.25))
+                }
+                Key::Character(c) if modifiers.command() && c == "-" => {
+                    Some(draw::Edit::ZoomStep(1.0 / 1.25))
                 }
                 _ => None,
             };

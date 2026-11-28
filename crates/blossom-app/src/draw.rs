@@ -1,8 +1,10 @@
 //! The diagram editor: an Excalidraw scene on a canvas.
 //!
 //! Tools: select (click to pick, drag to move), pen, line, arrow,
-//! rectangle, ellipse, diamond and text; five colours; a 10-unit snap grid;
-//! delete; undo and redo. The mouse wheel pans, Ctrl/Cmd+wheel zooms.
+//! rectangle, ellipse, diamond and text; five colours; a 10-unit snap grid
+//! shown as dots; delete; undo and redo. The mouse wheel pans, Ctrl/Cmd+wheel
+//! zooms; dragging with the middle button, with Space held or with
+//! Ctrl/Cmd held pans too (spec S15 R4).
 //! The canvas program keeps only the stroke in progress and the modifier
 //! keys; everything else comes back as [`Edit`]s, so the scene and its undo
 //! history live in [`DiagramEditor`].
@@ -10,7 +12,7 @@
 use blossom_vault::Revision;
 use iced::widget::canvas::{self, Cache, Frame, Geometry, Path, Stroke, Text};
 use iced::widget::{
-    button, canvas as canvas_widget, column, container, row, space, text, text_input,
+    button, canvas as canvas_widget, column, container, row, space, stack, text, text_editor,
 };
 use iced::{
     Color, Element as Widget, Fill, Font, Point as IcedPoint, Rectangle, Renderer, Size, Theme,
@@ -47,7 +49,7 @@ pub enum Tool {
     Ellipse,
     /// Diamond.
     Diamond,
-    /// Text: click to place the text typed in the toolbar.
+    /// Text: click to type text right there (S15 R5).
     Text,
 }
 
@@ -100,8 +102,15 @@ pub enum Edit {
     Color(usize),
     /// Turn the grid snap on or off.
     Snap,
-    /// The text tool's text.
-    Label(String),
+    /// Open the text box: new text at a scene point, an existing text
+    /// element, or a new label for a shape (S15 R5, R6).
+    TextOpen(TextTarget),
+    /// Edit the selected text (or the selected shape's label): Enter.
+    TextOpenSelected,
+    /// Typing in the text box.
+    TextAction(text_editor::Action),
+    /// Finish the text box: the text goes into the drawing.
+    TextDone,
     /// A finished element.
     Add(Box<Element>),
     /// Select element N, or nothing.
@@ -118,9 +127,43 @@ pub enum Edit {
     Pan(f32, f32),
     /// Zoom by a factor around a screen point.
     Zoom(f32, f32, f32),
-    /// Show the whole drawing at 100 %.
-    Fit,
+    /// Zoom in (above 1) or out around the canvas's middle.
+    ZoomStep(f32),
+    /// Show the whole drawing, as large as fits (S15 R3).
+    ZoomFit,
+    /// Back to 100 %, keeping the middle where it is.
+    Zoom100,
+    /// Open or close the zoom menu.
+    ZoomMenu,
 }
+
+/// What the text box writes to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextTarget {
+    /// A new text element with its top left here.
+    New(Point),
+    /// Text element N.
+    Element(usize),
+    /// A new label for shape N.
+    Label(usize),
+}
+
+/// The text being typed on the canvas.
+pub struct TextBox {
+    /// Where it goes.
+    pub target: TextTarget,
+    /// The text.
+    pub content: text_editor::Content,
+    /// Its top left in the scene.
+    pub at: Point,
+    /// Its font size, in scene units.
+    pub size: f32,
+    /// Monospace (Excalidraw's font family 3).
+    pub mono: bool,
+}
+
+/// The text box's widget id, for focusing.
+pub const TEXT_BOX: &str = "diagram-text";
 
 /// The view: `screen = scene * zoom + offset`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,9 +189,30 @@ impl View {
             zoom: 1.0,
         }
     }
+
+    /// The whole drawing in a canvas of `size`, centred, as large as fits
+    /// with a margin, never above 100 % (a small drawing isn't blown up).
+    fn fitting(scene: &Scene, size: Size) -> View {
+        let Some((x0, y0, x1, y1)) = scene.bounds() else {
+            return View::fit(scene);
+        };
+        let margin = 40.0;
+        let (w, h) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+        let zoom = ((size.width - 2.0 * margin) / w)
+            .min((size.height - 2.0 * margin) / h)
+            .clamp(ZOOM.0, 1.0);
+        View {
+            offset: [
+                size.width / 2.0 - (x0 + w / 2.0) * zoom,
+                size.height / 2.0 - (y0 + h / 2.0) * zoom,
+            ],
+            zoom,
+        }
+    }
 }
 
 /// An open diagram.
+#[allow(clippy::struct_excessive_bools)] // independent flags of the editor
 pub struct DiagramEditor {
     /// The org file it belongs to (the link goes there).
     pub file: String,
@@ -166,12 +230,17 @@ pub struct DiagramEditor {
     pub color: usize,
     /// Snap to the grid.
     pub snap: bool,
-    /// The text tool's text.
-    pub label: String,
+    /// The text box, while typing on the canvas.
+    pub text: Option<TextBox>,
     /// The view.
     pub view: View,
     /// Changed since opened.
     pub dirty: bool,
+    /// The zoom menu is open.
+    pub zoom_menu: bool,
+    /// The canvas's size when last drawn, for zooming around its middle
+    /// and fitting the drawing into it.
+    canvas: std::cell::Cell<Size>,
     /// Cancel was pressed once with unsaved changes.
     pub discard_warned: bool,
     undo: Vec<Vec<Element>>,
@@ -193,8 +262,10 @@ impl DiagramEditor {
             tool: Tool::Pen,
             color: 0,
             snap: true,
-            label: String::new(),
+            text: None,
             dirty: false,
+            zoom_menu: false,
+            canvas: std::cell::Cell::new(Size::new(800.0, 500.0)),
             discard_warned: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -247,7 +318,22 @@ impl DiagramEditor {
                 }
             }
             Edit::Snap => self.snap = !self.snap,
-            Edit::Label(l) => self.label = l,
+            Edit::TextOpen(target) => self.open_text(target),
+            Edit::TextOpenSelected => {
+                if let Some(i) = self.selected {
+                    let target = match self.scene.elements.get(i).map(|e| e.kind.clone()) {
+                        Some(Kind::Text) => TextTarget::Element(i),
+                        _ => self.label_target(i),
+                    };
+                    self.open_text(target);
+                }
+            }
+            Edit::TextAction(a) => {
+                if let Some(b) = &mut self.text {
+                    b.content.perform(a);
+                }
+            }
+            Edit::TextDone => self.finish_text(),
             Edit::Add(e) => {
                 let tol = self.bind_tolerance();
                 self.change(|scene| scene.add(*e, tol));
@@ -291,11 +377,98 @@ impl DiagramEditor {
                 self.view.offset = [x - at[0] * self.view.zoom, y - at[1] * self.view.zoom];
                 self.cache.clear();
             }
-            Edit::Fit => {
-                self.view = View::fit(&self.scene);
+            Edit::ZoomStep(factor) => {
+                let size = self.canvas.get();
+                self.update(Edit::Zoom(factor, size.width / 2.0, size.height / 2.0));
+            }
+            Edit::Zoom100 => {
+                let size = self.canvas.get();
+                self.update(Edit::Zoom(
+                    1.0 / self.view.zoom,
+                    size.width / 2.0,
+                    size.height / 2.0,
+                ));
+                self.zoom_menu = false;
+            }
+            Edit::ZoomFit => {
+                self.view = View::fitting(&self.scene, self.canvas.get());
+                self.zoom_menu = false;
                 self.cache.clear();
             }
+            Edit::ZoomMenu => self.zoom_menu = !self.zoom_menu,
         }
+    }
+
+    /// What double-clicking shape `i` edits: its label, or a new one.
+    pub(crate) fn label_target(&self, i: usize) -> TextTarget {
+        match self.scene.with_labels(i).get(1) {
+            Some(&label) => TextTarget::Element(label),
+            None => TextTarget::Label(i),
+        }
+    }
+
+    /// Opens the text box on `target`, finishing any open one first.
+    fn open_text(&mut self, target: TextTarget) {
+        self.finish_text();
+        let (at, text, size, mono) = match &target {
+            TextTarget::New(p) => (*p, String::new(), 20.0, false),
+            TextTarget::Element(i) => {
+                let Some(e) = self.scene.elements.get(*i) else {
+                    return;
+                };
+                ([e.x, e.y], e.text.clone(), e.font_size, e.font_family == 3)
+            }
+            TextTarget::Label(i) => {
+                let Some(s) = self.scene.elements.get(*i) else {
+                    return;
+                };
+                // Typed from the shape's middle; centred when finished.
+                let (x0, y0, x1, y1) = s.bounds();
+                (
+                    [f32::midpoint(x0, x1) - 40.0, f32::midpoint(y0, y1) - 12.5],
+                    String::new(),
+                    20.0,
+                    false,
+                )
+            }
+        };
+        let mut content = text_editor::Content::with_text(&text);
+        content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        self.text = Some(TextBox {
+            target,
+            content,
+            at,
+            size,
+            mono,
+        });
+        self.cache.clear();
+    }
+
+    /// Writes the text box into the drawing and closes it. Empty text adds
+    /// nothing, and empties an existing text (S15 R5).
+    fn finish_text(&mut self) {
+        let Some(b) = self.text.take() else { return };
+        let text = b.content.text();
+        let text = text.trim_end_matches(['\n', '\r']).to_string();
+        let color = COLORS[self.color];
+        match b.target {
+            TextTarget::Element(i) => {
+                if self.scene.elements.get(i).is_some_and(|e| e.text != text) {
+                    self.selected = None;
+                    self.change(|scene| scene.set_text(i, &text));
+                }
+            }
+            TextTarget::New(at) if !text.trim().is_empty() => {
+                let mut e = Element::new(Kind::Text, at[0], at[1], color);
+                e.set_text(&text);
+                self.change(|scene| scene.elements.push(e));
+            }
+            TextTarget::Label(i) if !text.trim().is_empty() => {
+                self.change(|scene| scene.add_label(i, &text, color));
+            }
+            TextTarget::New(_) | TextTarget::Label(_) => {}
+        }
+        self.cache.clear();
     }
 
     /// Whether undo / redo have a step.
@@ -366,6 +539,11 @@ fn snap(p: Point, on: bool) -> Point {
 pub struct Drag {
     gesture: Gesture,
     modifiers: keyboard::Modifiers,
+    /// Space is held: a left drag pans.
+    space: bool,
+    /// The last press on an element with the select tool, for
+    /// double-clicks (S15 R6).
+    last_click: Option<(std::time::Instant, usize)>,
 }
 
 /// What the pointer is doing, in scene coordinates.
@@ -386,6 +564,8 @@ enum Gesture {
         start: Point,
         current: Point,
     },
+    /// Panning; `last` is the pointer's last screen position.
+    Panning { last: IcedPoint },
 }
 
 /// The canvas program, borrowing the editor.
@@ -434,15 +614,32 @@ impl Board<'_> {
     fn press(&self, state: &mut Drag, p: Point) -> Option<canvas::Action<Message>> {
         let ed = self.editor;
         let publish = |e: Edit| Some(canvas::Action::publish(Message::Diagram(e)).and_capture());
+        // A press anywhere while typing finishes the text (S15 R5).
+        if ed.text.is_some() {
+            return publish(Edit::TextDone);
+        }
+        let tol = PICK / ed.view.zoom;
+        let hit = ed
+            .scene
+            .visible()
+            .filter(|(_, e)| e.hit(p, tol))
+            .map(|(i, _)| i)
+            .last();
         match ed.tool {
             Tool::Select => {
-                let tol = PICK / ed.view.zoom;
-                let hit = ed
-                    .scene
-                    .visible()
-                    .filter(|(_, e)| e.hit(p, tol))
-                    .map(|(i, _)| i)
-                    .last();
+                let double = state
+                    .last_click
+                    .is_some_and(|(at, i)| Some(i) == hit && at.elapsed().as_millis() < 450);
+                state.last_click = hit.map(|i| (std::time::Instant::now(), i));
+                if double && let Some(i) = hit {
+                    state.last_click = None;
+                    let target = match ed.scene.elements.get(i).map(|e| e.kind.clone()) {
+                        Some(Kind::Text) => TextTarget::Element(i),
+                        Some(Kind::Rectangle | Kind::Ellipse | Kind::Diamond) => ed.label_target(i),
+                        _ => return None,
+                    };
+                    return publish(Edit::TextOpen(target));
+                }
                 if let Some(index) = hit {
                     state.gesture = Gesture::Moving {
                         index,
@@ -453,14 +650,16 @@ impl Board<'_> {
                 publish(Edit::Select(hit))
             }
             Tool::Text => {
-                let label = ed.label.trim();
-                if label.is_empty() {
-                    return None;
-                }
-                let [x, y] = snap(p, ed.snap);
-                let mut e = Element::new(Kind::Text, x, y, COLORS[ed.color]);
-                e.set_text(label);
-                publish(Edit::Add(Box::new(e)))
+                let on_text = hit.filter(|i| {
+                    ed.scene
+                        .elements
+                        .get(*i)
+                        .is_some_and(|e| e.kind == Kind::Text)
+                });
+                publish(Edit::TextOpen(match on_text {
+                    Some(i) => TextTarget::Element(i),
+                    None => TextTarget::New(snap(p, ed.snap)),
+                }))
             }
             _ => {
                 let start = if ed.tool == Tool::Pen {
@@ -500,7 +699,7 @@ impl Board<'_> {
                 *current = p;
                 Some(canvas::Action::request_redraw())
             }
-            Gesture::Idle => None,
+            Gesture::Idle | Gesture::Panning { .. } => None,
         }
     }
 
@@ -531,9 +730,15 @@ impl Board<'_> {
                     publish(Edit::Move(index, dx, dy))
                 }
             }
-            Gesture::Idle => None,
+            Gesture::Idle | Gesture::Panning { .. } => None,
         }
     }
+}
+
+/// Whether a left press pans instead of using the tool: Space or
+/// Ctrl/Cmd held (S15 R4).
+fn pans(state: &Drag) -> bool {
+    state.space || state.modifiers.command()
 }
 
 impl canvas::Program<Message> for Board<'_> {
@@ -552,12 +757,52 @@ impl canvas::Program<Message> for Board<'_> {
         match event {
             canvas::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
                 state.modifiers = *m;
-                None
+                Some(canvas::Action::request_redraw())
+            }
+            canvas::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Space),
+                ..
+            }) if cursor.is_over(bounds) => {
+                state.space = true;
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            canvas::Event::Keyboard(keyboard::Event::KeyReleased {
+                key: keyboard::Key::Named(keyboard::key::Named::Space),
+                ..
+            }) => {
+                state.space = false;
+                Some(canvas::Action::request_redraw())
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+                state.gesture = Gesture::Panning { last: screen? };
+                Some(canvas::Action::request_redraw().and_capture())
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if pans(state) =>
+            {
+                state.gesture = Gesture::Panning { last: screen? };
+                Some(canvas::Action::request_redraw().and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 self.press(state, scene?)
             }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => self.drag(state, scene?),
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let Gesture::Panning { last } = &mut state.gesture {
+                    let now = screen?;
+                    let (dx, dy) = (now.x - last.x, now.y - last.y);
+                    *last = now;
+                    return Some(
+                        canvas::Action::publish(Message::Diagram(Edit::Pan(dx, dy))).and_capture(),
+                    );
+                }
+                self.drag(state, scene?)
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonReleased(
+                mouse::Button::Left | mouse::Button::Middle,
+            )) if matches!(state.gesture, Gesture::Panning { .. }) => {
+                state.gesture = Gesture::Idle;
+                Some(canvas::Action::request_redraw())
+            }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 self.release(state)
             }
@@ -589,6 +834,7 @@ impl canvas::Program<Message> for Board<'_> {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let ed = self.editor;
+        ed.canvas.set(bounds.size());
         let view = ed.view;
         let hidden: Vec<usize> = match &state.gesture {
             Gesture::Moving { index, .. } => ed.scene.affected(*index),
@@ -654,7 +900,7 @@ impl canvas::Program<Message> for Board<'_> {
                     }
                 }
             }
-            Gesture::Idle => {}
+            Gesture::Idle | Gesture::Panning { .. } => {}
         }
         vec![base, over.into_geometry()]
     }
@@ -669,7 +915,8 @@ impl canvas::Program<Message> for Board<'_> {
             return mouse::Interaction::default();
         }
         match (self.editor.tool, &state.gesture) {
-            (_, Gesture::Moving { .. }) => mouse::Interaction::Grabbing,
+            (_, Gesture::Moving { .. } | Gesture::Panning { .. }) => mouse::Interaction::Grabbing,
+            _ if pans(state) => mouse::Interaction::Grab,
             (Tool::Select, _) => mouse::Interaction::Pointer,
             (Tool::Text, _) => mouse::Interaction::Text,
             _ => mouse::Interaction::Crosshair,
@@ -677,9 +924,14 @@ impl canvas::Program<Message> for Board<'_> {
     }
 }
 
+/// Dots every grid step, or every five when they would be closer than
+/// 8 pixels; none when even those would be (S15 R2).
 fn grid(frame: &mut Frame, size: Size, view: View) {
-    let step = GRID * 2.0 * view.zoom;
-    if step < 6.0 {
+    let mut step = GRID * view.zoom;
+    if step < 8.0 {
+        step *= 5.0;
+    }
+    if step < 8.0 {
         return;
     }
     let dot = Color::from_rgb8(0xd8, 0xd8, 0xd8);
@@ -831,7 +1083,89 @@ fn draw_linear(frame: &mut Frame, e: &Element, stroke: Stroke<'_>, color: Color)
     }
 }
 
+/// How wide `text` is drawn at `size` in `font`, measured with the
+/// fonts the canvas uses.
+fn measure(text: &str, size: f32, font: Font) -> f32 {
+    use iced::advanced::text::Paragraph as _;
+    type Paragraph = <Renderer as iced::advanced::text::Renderer>::Paragraph;
+    let p = Paragraph::with_text(iced::advanced::Text {
+        content: text,
+        bounds: Size::INFINITE,
+        size: size.into(),
+        line_height: iced::widget::text::LineHeight::default(),
+        font,
+        align_x: iced::widget::text::Alignment::Left,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: iced::widget::text::Shaping::Advanced,
+        wrapping: iced::widget::text::Wrapping::None,
+    });
+    p.min_width()
+}
+
+/// A Markdown block on the canvas: runs placed one after another, each
+/// measured with its font (S15 R7).
+fn draw_md(frame: &mut Frame, e: &Element, lines: &[crate::md::Line], color: Color) {
+    let (x0, y0, x1, _) = e.local_bounds();
+    let mut top = y0;
+    for line in lines {
+        let size = crate::md::line_size(line, e.font_size);
+        let step = size * e.line_height;
+        let runs: Vec<(&crate::md::Run, Font, f32)> = line
+            .runs
+            .iter()
+            .map(|r| {
+                let font = run_font(r);
+                (r, font, measure(&r.text, size, font))
+            })
+            .collect();
+        let width: f32 = runs.iter().map(|(_, _, w)| w).sum();
+        let mut x = match e.text_align.as_str() {
+            "center" => f32::midpoint(x0, x1) - width / 2.0,
+            "right" => x1 - width,
+            _ => x0,
+        };
+        for (r, font, w) in runs {
+            frame.fill_text(Text {
+                content: r.text.clone(),
+                position: IcedPoint::new(x, top + step / 2.0),
+                color,
+                size: size.into(),
+                font,
+                align_x: iced::widget::text::Alignment::Left,
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
+            x += w;
+        }
+        top += step;
+    }
+}
+
+/// The font of a Markdown run.
+fn run_font(r: &crate::md::Run) -> Font {
+    if r.code {
+        return Font::MONOSPACE;
+    }
+    Font {
+        weight: if r.bold {
+            iced::font::Weight::Bold
+        } else {
+            iced::font::Weight::Normal
+        },
+        style: if r.italic {
+            iced::font::Style::Italic
+        } else {
+            iced::font::Style::Normal
+        },
+        ..Font::DEFAULT
+    }
+}
+
 fn draw_text(frame: &mut Frame, e: &Element, color: Color) {
+    if let Some(lines) = crate::md::parse(&e.text) {
+        draw_md(frame, e, &lines, color);
+        return;
+    }
     let (x0, y0, x1, _) = e.local_bounds();
     let step = e.font_size * e.line_height;
     let (align, x) = match e.text_align.as_str() {
@@ -897,10 +1231,12 @@ fn tools(ed: &DiagramEditor) -> Widget<'_, Message> {
         )
         .on_press(on(Edit::Tool(*t)))
         .padding([3, 8])
+        // The chosen tool in the accent colour, the others plain: an
+        // icon on a gray button was hard to read (S15 R1).
         .style(if ed.tool == *t {
             button::primary
         } else {
-            button::secondary
+            button::text
         })
         .into()
     }))
@@ -909,10 +1245,77 @@ fn tools(ed: &DiagramEditor) -> Widget<'_, Message> {
     .into()
 }
 
+/// The text box over the canvas, where the text will be, at its size
+/// (S15 R5); an empty layer otherwise.
+fn text_box(ed: &DiagramEditor) -> Widget<'_, Message> {
+    let Some(tb) = &ed.text else {
+        return space::horizontal().width(0).into();
+    };
+    let shown = ed.view;
+    let (x, y) = (
+        tb.at[0] * shown.zoom + shown.offset[0],
+        tb.at[1] * shown.zoom + shown.offset[1],
+    );
+    let size = (tb.size * shown.zoom).max(6.0);
+    let longest = tb
+        .content
+        .text()
+        .lines()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0);
+    #[allow(clippy::cast_precision_loss)] // a line's length
+    let width = (longest as f32 + 3.0) * size * 0.62;
+    let editor = text_editor(&tb.content)
+        .id(TEXT_BOX)
+        .on_action(|a| Message::Diagram(Edit::TextAction(a)))
+        .size(size)
+        .font(if tb.mono {
+            Font::MONOSPACE
+        } else {
+            Font::DEFAULT
+        })
+        .width(width.max(120.0))
+        .padding(2)
+        .key_binding(|press| {
+            use keyboard::key::Named;
+            let done = match press.key.as_ref() {
+                keyboard::Key::Named(Named::Escape) => true,
+                keyboard::Key::Named(Named::Enter) => press.modifiers.command(),
+                _ => false,
+            };
+            if done {
+                Some(text_editor::Binding::Custom(Message::Diagram(
+                    Edit::TextDone,
+                )))
+            } else {
+                text_editor::Binding::from_key_press(press)
+            }
+        })
+        .style(|theme: &Theme, status| {
+            let mut s = text_editor::default(theme, status);
+            s.background = Color::WHITE.scale_alpha(0.85).into();
+            s.value = Color::from_rgb8(0x1e, 0x1e, 0x1e);
+            s.border = iced::Border {
+                radius: 2.0.into(),
+                width: 1.0,
+                color: Color::from_rgb8(0x19, 0x71, 0xc2),
+            };
+            s
+        });
+    container(editor)
+        .padding(iced::Padding {
+            top: y.max(0.0),
+            left: x.max(0.0),
+            ..iced::Padding::ZERO
+        })
+        .into()
+}
+
 /// The editor: toolbar and canvas.
-pub fn view(ed: &DiagramEditor) -> Widget<'_, Message> {
+/// The second toolbar row: colours, history, snap, zoom and the text hint.
+fn controls(ed: &DiagramEditor) -> Widget<'_, Message> {
     let on = Message::Diagram;
-    let tools = tools(ed);
     let colors = row(COLORS.iter().enumerate().map(|(i, c)| {
         let color = rgb(c);
         let chosen = ed.color == i;
@@ -943,29 +1346,80 @@ pub fn view(ed: &DiagramEditor) -> Widget<'_, Message> {
             .padding([3, 8])
             .style(button::text)
     };
+    let hint = crate::app::with_hint;
+    let key = |k: &str| crate::keys::shortcut(false, k);
+    let snap = button(
+        row![
+            crate::icons::view(&crate::icons::GRID, 16.0, ed.snap),
+            text("Snap to grid").size(13)
+        ]
+        .spacing(5)
+        .align_y(iced::Center),
+    )
+    .on_press(on(Edit::Snap))
+    .padding([3, 8])
+    .style(if ed.snap {
+        button::primary
+    } else {
+        button::text
+    });
+    let zoom = row![
+        hint(
+            small("−", Some(on(Edit::ZoomStep(1.0 / 1.25)))),
+            format!("Zoom out ({})", key("-")),
+        ),
+        hint(
+            button(text(format!("{:.0} %", ed.view.zoom * 100.0)).size(13))
+                .on_press(on(Edit::ZoomMenu))
+                .padding([3, 8])
+                .style(button::text),
+            "Zoom to fit or to 100 %".to_string(),
+        ),
+        hint(
+            small("+", Some(on(Edit::ZoomStep(1.25)))),
+            format!("Zoom in ({})", key("=")),
+        ),
+    ]
+    .spacing(0)
+    .align_y(iced::Center);
     let mut second = row![
         colors,
         small("Undo", undo.then(|| on(Edit::Undo))),
         small("Redo", redo.then(|| on(Edit::Redo))),
         small("Delete", ed.selected.is_some().then(|| on(Edit::Delete))),
-        small(
-            if ed.snap { "Snap: on" } else { "Snap: off" },
-            Some(on(Edit::Snap))
+        hint(
+            snap,
+            "Shapes and points snap to a 10-unit grid, shown as dots".to_string()
         ),
-        small("Fit", Some(on(Edit::Fit))),
-        text(format!("{:.0} %", ed.view.zoom * 100.0)).size(12),
+        zoom,
     ]
     .spacing(8)
     .align_y(iced::Center);
-    if ed.tool == Tool::Text {
+    if ed.zoom_menu {
         second = second.push(
-            text_input("Text to place, then click the canvas", &ed.label)
-                .on_input(move |s| on(Edit::Label(s)))
-                .size(13)
-                .padding([3, 6])
-                .width(280),
+            row![
+                small("Zoom to fit drawing", Some(on(Edit::ZoomFit))),
+                text(key("0")).size(11).style(crate::app::dim),
+                small("Zoom to 100 %", Some(on(Edit::Zoom100))),
+                text(key("1")).size(11).style(crate::app::dim),
+            ]
+            .spacing(4)
+            .align_y(iced::Center),
         );
     }
+    if ed.tool == Tool::Text || ed.text.is_some() {
+        second = second.push(
+            text("Click to type; Esc, Ctrl+Enter or a click elsewhere finishes")
+                .size(12)
+                .style(crate::app::dim),
+        );
+    }
+    second.into()
+}
+
+pub fn view(ed: &DiagramEditor) -> Widget<'_, Message> {
+    let tools = tools(ed);
+    let second = controls(ed);
     let title = match &ed.link {
         Some(l) => format!("Edit {l}"),
         None => "New diagram".to_string(),
@@ -973,7 +1427,7 @@ pub fn view(ed: &DiagramEditor) -> Widget<'_, Message> {
     column![
         row![
             text(title).size(18).font(crate::app::bold()).width(Fill),
-            text("Wheel pans, Ctrl+wheel zooms")
+            text("Wheel or Space+drag pans, Ctrl+wheel zooms")
                 .size(12)
                 .style(crate::app::dim),
             button(text("Cancel").size(13))
@@ -988,9 +1442,12 @@ pub fn view(ed: &DiagramEditor) -> Widget<'_, Message> {
         .align_y(iced::Center),
         tools,
         second,
-        container(canvas_widget(Board { editor: ed }).width(Fill).height(Fill))
-            .style(style::canvas_frame)
-            .padding(1),
+        container(stack![
+            canvas_widget(Board { editor: ed }).width(Fill).height(Fill),
+            text_box(ed),
+        ])
+        .style(style::canvas_frame)
+        .padding(1),
     ]
     .spacing(8)
     .padding([16, 20])
@@ -1049,5 +1506,92 @@ mod tests {
         assert_eq!(rgb("transparent"), Color::TRANSPARENT);
         assert_eq!(rgb("#a日本b"), Color::from_rgb8(0, 0, 0));
         assert_eq!(rgb("nonsense"), Color::from_rgb8(0, 0, 0));
+    }
+
+    fn type_in(ed: &mut DiagramEditor, s: &str) {
+        for c in s.chars() {
+            let edit = if c == '\n' {
+                text_editor::Edit::Enter
+            } else {
+                text_editor::Edit::Insert(c)
+            };
+            ed.update(Edit::TextAction(text_editor::Action::Edit(edit)));
+        }
+    }
+
+    #[test]
+    fn text_is_typed_on_the_canvas() {
+        // S15 R5, R6.
+        let mut ed = DiagramEditor::new("a.org".into(), None, None, Scene::new());
+        // New text: nothing until finished; empty text adds nothing.
+        ed.update(Edit::TextOpen(TextTarget::New([10.0, 20.0])));
+        ed.update(Edit::TextDone);
+        assert_eq!(ed.scene.elements.len(), 0);
+        assert!(!ed.changed());
+        ed.update(Edit::TextOpen(TextTarget::New([10.0, 20.0])));
+        type_in(&mut ed, "hello\nworld");
+        assert_eq!(ed.scene.elements.len(), 0);
+        ed.update(Edit::TextDone);
+        let e = &ed.scene.elements[0];
+        assert_eq!((e.text.as_str(), e.x, e.y), ("hello\nworld", 10.0, 20.0));
+        // Editing it opens with its text; one undo step.
+        ed.update(Edit::TextOpen(TextTarget::Element(0)));
+        type_in(&mut ed, "!");
+        ed.update(Edit::TextDone);
+        assert_eq!(ed.scene.elements[0].text, "hello\nworld!");
+        ed.update(Edit::Undo);
+        assert_eq!(ed.scene.elements[0].text, "hello\nworld");
+        // A shape gets a label, centred, bound both ways; Enter on the
+        // selected shape edits that label.
+        let mut r = rect(100.0);
+        r.width = 100.0;
+        r.height = 40.0;
+        r.id = "box".into();
+        ed.update(Edit::Add(Box::new(r)));
+        ed.update(Edit::TextOpen(ed.label_target(1)));
+        type_in(&mut ed, "Server");
+        ed.update(Edit::TextDone);
+        let label = &ed.scene.elements[2];
+        assert_eq!(label.container.as_deref(), Some("box"));
+        assert!(
+            (label.x + label.width / 2.0 - 150.0).abs() < 0.01,
+            "centred"
+        );
+        assert!(ed.scene.elements[1].is_bound(&label.id));
+        ed.update(Edit::Select(Some(1)));
+        ed.update(Edit::TextOpenSelected);
+        assert_eq!(
+            ed.text.as_ref().map(|b| b.target.clone()),
+            Some(TextTarget::Element(2))
+        );
+        // Emptying a text removes it.
+        ed.update(Edit::TextAction(text_editor::Action::SelectAll));
+        ed.update(Edit::TextAction(text_editor::Action::Edit(
+            text_editor::Edit::Delete,
+        )));
+        ed.update(Edit::TextDone);
+        assert_eq!(ed.scene.elements.len(), 2);
+    }
+
+    #[test]
+    fn zoom_to_fit_and_back() {
+        // S15 R3.
+        let mut ed = DiagramEditor::new("a.org".into(), None, None, Scene::new());
+        let mut big = rect(0.0);
+        big.width = 2000.0;
+        big.height = 1000.0;
+        ed.update(Edit::Add(Box::new(big)));
+        ed.canvas.set(Size::new(800.0, 500.0));
+        ed.update(Edit::ZoomFit);
+        assert!((ed.view.zoom - 0.36).abs() < 0.01, "{}", ed.view.zoom);
+        // The drawing's middle is the canvas's middle.
+        let mid = ed.view.to_scene([400.0, 250.0]);
+        assert!((mid[0] - 1000.0).abs() < 0.5 && (mid[1] - 500.0).abs() < 0.5);
+        ed.update(Edit::Zoom100);
+        assert!((ed.view.zoom - 1.0).abs() < 1e-6);
+        let after = ed.view.to_scene([400.0, 250.0]);
+        assert!((after[0] - 1000.0).abs() < 0.5, "the middle stays");
+        ed.update(Edit::ZoomStep(1.25));
+        assert!((ed.view.zoom - 1.25).abs() < 1e-6);
     }
 }
