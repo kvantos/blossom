@@ -27,6 +27,9 @@ pub struct State {
     pub file_sort: BTreeMap<String, crate::tree::Sort>,
     /// Earlier searches, newest first (S24 R7).
     pub searches: Vec<String>,
+    /// File (full path) → its heading list's order, when not file order
+    /// (S21 R1).
+    pub heading_sort: BTreeMap<String, crate::headings::Sort>,
     /// The `AppImage`'s applications-menu entry: on, taken away in
     /// Settings, or not added yet (S24 R3).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,6 +134,24 @@ impl State {
             self.file_sort.remove(&key);
         } else {
             self.file_sort.insert(key, sort);
+        }
+    }
+
+    /// The heading list's order for `file` (a full path).
+    pub fn heading_sort(&self, file: &Path) -> crate::headings::Sort {
+        self.heading_sort
+            .get(&file.to_string_lossy().into_owned())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Remembers the heading list's order for `file` (S21 R1).
+    pub fn set_heading_sort(&mut self, file: &Path, sort: crate::headings::Sort) {
+        let key = file.to_string_lossy().into_owned();
+        if sort == crate::headings::Sort::default() {
+            self.heading_sort.remove(&key);
+        } else {
+            self.heading_sort.insert(key, sort);
         }
     }
 

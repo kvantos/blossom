@@ -15,7 +15,12 @@
 
 use blossom_index::{Note, Query};
 use chrono::NaiveDate;
-use iced::widget::{Column, button, column, container, progress_bar, row, scrollable, text};
+use std::collections::BTreeSet;
+
+use crate::headings::{self, SearchSort, Show, Sort};
+use iced::widget::{
+    Column, button, column, container, pick_list, progress_bar, row, scrollable, space, text,
+};
 use iced::{Element, Fill};
 
 use crate::file::Selected;
@@ -61,6 +66,27 @@ pub struct Pane<'a> {
     pub history: &'a [String],
     /// For the date chips.
     pub today: NaiveDate,
+    /// How results are filtered and ordered (S21 R7).
+    pub arrange: Arrange<'a>,
+}
+
+/// The heading list's filter chips and an order, applied to results
+/// (S21 R7).
+#[derive(Clone)]
+pub struct Arrange<'a> {
+    /// The order; `Sort::File` is the search's own (best match first).
+    pub sort: Sort,
+    /// The filter chips; none shows all.
+    pub filter: &'a BTreeSet<Show>,
+    /// The keywords that mean "in progress".
+    pub in_progress: Vec<String>,
+}
+
+impl Arrange<'_> {
+    /// `r`'s results, filtered and ordered.
+    pub fn shown<'n>(&self, r: &'n SearchResults) -> Vec<&'n Note> {
+        headings::arrange(&r.notes, self.sort, self.filter, &self.in_progress)
+    }
 }
 
 /// The whole search pane. `results` are for the pane's query and the
@@ -136,7 +162,15 @@ pub fn view<'a>(
         earlier("Earlier searches", matches(pane.history, query), &mut parts);
     }
     if meaning {
-        meaning_view(input, status, results, current, today, &mut parts);
+        meaning_view(
+            input,
+            status,
+            results,
+            current,
+            today,
+            &pane.arrange,
+            &mut parts,
+        );
     } else if input.trim().is_empty() {
         examples(
             "Type words to find headings, or filter:",
@@ -144,10 +178,12 @@ pub fn view<'a>(
             &mut parts,
         );
     } else if let Some(r) = results {
-        results_view(r, current, today, &mut parts);
+        results_view(r, current, today, &pane.arrange, &mut parts);
     }
+    let controls = controls(query, &pane.arrange);
     column![
         header,
+        controls,
         scrollable(
             Column::with_children(parts)
                 .spacing(6)
@@ -166,7 +202,7 @@ pub fn view<'a>(
 
 /// The results in the order they are shown, for ↑ and ↓ (S16 R5).
 #[must_use]
-pub fn order(r: &SearchResults) -> Vec<(String, Selected)> {
+pub fn order(r: &SearchResults, arrange: &Arrange<'_>) -> Vec<(String, Selected)> {
     let at = |n: &Note| {
         let sel = if n.record.is_intro() {
             Selected::Intro
@@ -175,10 +211,11 @@ pub fn order(r: &SearchResults) -> Vec<(String, Selected)> {
         };
         (n.record.path.clone(), sel)
     };
+    let shown = arrange.shown(r);
     if r.meaning {
-        return r.notes.iter().map(at).collect();
+        return shown.into_iter().map(at).collect();
     }
-    group(&r.notes[..r.notes.len().min(LIMIT)])
+    group(shown.into_iter().take(LIMIT))
         .into_iter()
         .flat_map(|(_, notes)| notes.into_iter().map(at))
         .collect()
@@ -221,6 +258,7 @@ fn meaning_view<'a>(
     results: Option<&'a SearchResults>,
     current: Option<(&'a str, Selected)>,
     today: NaiveDate,
+    arrange: &Arrange<'_>,
     parts: &mut Vec<Element<'a, Message>>,
 ) {
     if let Some(s) = status
@@ -262,7 +300,16 @@ fn meaning_view<'a>(
         return;
     }
     parts.push(text("Closest first").size(13).style(dim).into());
-    for n in &r.notes {
+    let shown = arrange.shown(r);
+    if shown.is_empty() {
+        parts.push(
+            text("Nothing matches the filter")
+                .size(13)
+                .style(dim)
+                .into(),
+        );
+    }
+    for n in shown {
         parts.push(meaning_row(n, is_current(n, current), today));
     }
 }
@@ -349,6 +396,11 @@ fn meaning_row(n: &Note, current: bool, today: NaiveDate) -> Element<'_, Message
     if let Some(p) = &r.priority {
         title = title.push(chip(format!("#{p}"), Chip::Priority));
     }
+    // As in the heading list (S21 R6); the index doesn't know journal
+    // entries, so they show as notes here.
+    if r.keyword.is_none() && !r.is_intro() {
+        title = title.push(chip("Note".into(), Chip::Note));
+    }
     title = title.push(text(r.title.as_str()).size(14).width(Fill));
     // Tags and dates on their own line, as in the heading list (S24 R5).
     let mut chips = crate::app::note_chips(n, today);
@@ -388,12 +440,15 @@ fn results_view<'a>(
     r: &'a SearchResults,
     current: Option<(&'a str, Selected)>,
     today: NaiveDate,
+    arrange: &Arrange<'_>,
     parts: &mut Vec<Element<'a, Message>>,
 ) {
-    let groups = group(&r.notes[..r.notes.len().min(LIMIT)]);
-    let files = group(&r.notes).len();
+    let shown = arrange.shown(r);
+    let groups = group(shown.iter().copied().take(LIMIT));
+    let files = group(shown.iter().copied()).len();
     parts.push(
-        text(match r.notes.len() {
+        text(match shown.len() {
+            0 if !r.notes.is_empty() => "Nothing matches the filter".into(),
             0 => "Nothing found".into(),
             n => format!(
                 "{n} {} in {files} {}",
@@ -417,11 +472,11 @@ fn results_view<'a>(
             parts.push(note_row(n, &terms, is_current(n, current), today));
         }
     }
-    if r.notes.len() > LIMIT {
+    if shown.len() > LIMIT {
         parts.push(
             text(format!(
                 "and {} more; add words or filters to narrow it down",
-                r.notes.len() - LIMIT
+                shown.len() - LIMIT
             ))
             .size(13)
             .style(dim)
@@ -432,7 +487,7 @@ fn results_view<'a>(
 
 /// Notes grouped by file, files in order of their best-ranked note, a
 /// file's intro first in its group.
-fn group(notes: &[Note]) -> Vec<(&str, Vec<&Note>)> {
+fn group<'n>(notes: impl IntoIterator<Item = &'n Note>) -> Vec<(&'n str, Vec<&'n Note>)> {
     let mut out: Vec<(&str, Vec<&Note>)> = Vec::new();
     for n in notes {
         let path = n.record.path.as_str();
@@ -465,6 +520,11 @@ fn note_row<'a>(
     if let Some(p) = &r.priority {
         title = title.push(chip(format!("#{p}"), Chip::Priority));
     }
+    // As in the heading list (S21 R6); the index doesn't know journal
+    // entries, so they show as notes here.
+    if r.keyword.is_none() && !r.is_intro() {
+        title = title.push(chip("Note".into(), Chip::Note));
+    }
     title = title.push(text(r.title.as_str()).size(14).width(Fill));
     // Tags and dates on their own line, as in the heading list (S24 R5).
     let chips = crate::app::note_chips(n, today);
@@ -485,6 +545,27 @@ fn note_row<'a>(
         .width(Fill)
         .style(style::row(current))
         .into()
+}
+
+/// The order picker and filter chips, once there is a query (S21 R7).
+fn controls<'a>(query: &str, arrange: &Arrange<'_>) -> Element<'a, Message> {
+    if query.is_empty() {
+        return space::horizontal().width(0).into();
+    }
+    row![
+        pick_list(
+            SearchSort::ALL,
+            Some(SearchSort(arrange.sort)),
+            |s: SearchSort| Message::SortSearch(s.0)
+        )
+        .text_size(12)
+        .padding([2, 8]),
+        headings::chips(arrange.filter),
+    ]
+    .spacing(8)
+    .align_y(iced::Center)
+    .padding(iced::Padding::default().left(14).right(14).bottom(6))
+    .into()
 }
 
 /// How many earlier searches are offered.

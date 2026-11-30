@@ -67,6 +67,12 @@ pub struct Plan {
     /// Open a right-click menu: `heading` (the selected one) or `file`
     /// (`BLOSSOM_SCREENSHOT_MENU`).
     pub menu: Option<String>,
+    /// `BLOSSOM_SCREENSHOT_SORT`: the heading list's order (`status`,
+    /// `deadline`, `scheduled`), and `BLOSSOM_SCREENSHOT_FILTER`: chips
+    /// (`inprogress,todo,done,notes`) (S21).
+    pub heading_sort: Option<String>,
+    /// See `heading_sort`.
+    pub heading_filter: Option<String>,
 }
 
 /// `BLOSSOM_THEME`'s value: `light`, `dark`, `solarized-dark`, `gray-light`…
@@ -130,6 +136,8 @@ impl Plan {
             log: std::env::var_os("BLOSSOM_SCREENSHOT_LOG").is_some(),
             picker: std::env::var_os("BLOSSOM_SCREENSHOT_PICKER").is_some(),
             menu: std::env::var("BLOSSOM_SCREENSHOT_MENU").ok(),
+            heading_sort: std::env::var("BLOSSOM_SCREENSHOT_SORT").ok(),
+            heading_filter: std::env::var("BLOSSOM_SCREENSHOT_FILTER").ok(),
         })
     }
 }

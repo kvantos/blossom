@@ -12,6 +12,7 @@ pub mod edit;
 pub mod editing;
 pub mod highlight;
 mod keywords;
+pub mod kind;
 pub mod render;
 mod text;
 mod timestamp;

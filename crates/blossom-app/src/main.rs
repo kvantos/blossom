@@ -18,6 +18,7 @@ mod excalidraw;
 mod file;
 mod fonts;
 mod format;
+mod headings;
 mod icons;
 mod keys;
 mod log;

@@ -41,6 +41,8 @@ pub struct Config {
     pub editor: EditorConfig,
     /// The app's agenda (`[agenda]`).
     pub agenda: AgendaConfig,
+    /// `[headings]`: the heading list (S21).
+    pub headings: HeadingsConfig,
 }
 
 /// The `[agenda]` table, read by the app. The app checks the values and
@@ -54,6 +56,24 @@ pub struct AgendaConfig {
     pub working_hours: Option<String>,
     /// Up to two extra time zones, IANA names such as `"Asia/Tokyo"`.
     pub time_zones: Vec<String>,
+}
+
+/// The `[headings]` table: how the heading list sorts and labels (S21).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HeadingsConfig {
+    /// The keywords that mean "in progress" (default `["IN-PROGRESS"]`).
+    pub in_progress: Option<Vec<String>>,
+}
+
+impl HeadingsConfig {
+    /// The "in progress" keywords, or the default.
+    #[must_use]
+    pub fn in_progress(&self) -> Vec<String> {
+        self.in_progress
+            .clone()
+            .unwrap_or_else(|| vec!["IN-PROGRESS".to_string()])
+    }
 }
 
 /// The `[editor]` table, read by the app.

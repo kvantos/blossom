@@ -167,6 +167,10 @@ pub enum Chip {
     Date,
     /// A date before today on an open item.
     Overdue,
+    /// A heading without a keyword (S21 R6).
+    Note,
+    /// A journal entry (S21 R6).
+    Journal,
 }
 
 /// `a` moved toward `b` by `t` (0 to 1).
@@ -190,6 +194,8 @@ pub fn chip(theme: &Theme, kind: Chip) -> container::Style {
         Chip::Tag => mix(p.text, p.background, 0.35),
         Chip::Date => mix(p.text, p.background, 0.2),
         Chip::Overdue => p.danger,
+        Chip::Note => mix(p.text, p.background, 0.45),
+        Chip::Journal => mix(p.primary, p.text, 0.35),
     };
     container::Style {
         text_color: Some(ink),

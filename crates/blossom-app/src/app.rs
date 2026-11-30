@@ -127,6 +127,10 @@ pub struct App {
     root: Option<PathBuf>,
     files: Arc<Vec<FileInfo>>,
     collapsed_folders: HashSet<String>,
+    /// The heading list's filter chips; none shows all (S21 R4).
+    heading_filter: std::collections::BTreeSet<crate::headings::Show>,
+    /// The search results' order; file order means best match (S21 R7).
+    search_sort: crate::headings::Sort,
     file: Option<OpenFile>,
     /// Disk state of files with unsaved or conflicting edits, and of the open file.
     disk: HashMap<String, DiskState>,
@@ -372,6 +376,12 @@ pub enum Message {
     LogFilter(String),
     /// Order the sidebar's files.
     SortFiles(tree::Sort),
+    /// Order the open file's heading list (S21 R1).
+    SortHeadings(crate::headings::Sort),
+    /// Turn a heading filter chip on or off; `None` shows all (S21 R4).
+    FilterHeadings(Option<crate::headings::Show>),
+    /// Order the search results (S21 R7).
+    SortSearch(crate::headings::Sort),
     /// Show every file in the sidebar (`true`) or only what fits.
     ExpandFiles(bool),
     /// The log panel's top edge was pressed: resizing starts.
@@ -513,6 +523,8 @@ impl App {
             root: None,
             files: Arc::new(Vec::new()),
             collapsed_folders: HashSet::new(),
+            heading_filter: std::collections::BTreeSet::new(),
+            search_sort: crate::headings::Sort::File,
             file: None,
             disk: HashMap::new(),
             log: Log::default(),
@@ -1142,6 +1154,60 @@ impl App {
         }
     }
 
+    /// The open file's full path, for what's remembered per file.
+    fn open_file_path(&self) -> Option<PathBuf> {
+        Some(self.root.as_ref()?.join(&self.file.as_ref()?.path))
+    }
+
+    /// The open file's heading list order.
+    fn heading_sort(&self) -> crate::headings::Sort {
+        self.open_file_path()
+            .map_or_else(Default::default, |p| self.state.heading_sort(&p))
+    }
+
+    /// Orders the open file's heading list, remembered per file (S21 R1).
+    fn sort_headings(&mut self, sort: crate::headings::Sort) {
+        let Some(file) = self.open_file_path() else {
+            return;
+        };
+        self.state.set_heading_sort(&file, sort);
+        self.save_app_state();
+    }
+
+    /// How the file list, the heading list and the search results are
+    /// ordered, filtered and folded (S18, S21).
+    fn list_message(&mut self, message: Message) {
+        match message {
+            Message::SortFiles(sort) => self.sort_files(sort),
+            Message::ExpandFiles(on) => self.files_expanded = on,
+            Message::ToggleFolder(path) => {
+                if !self.collapsed_folders.remove(&path) {
+                    self.collapsed_folders.insert(path);
+                }
+            }
+            Message::ToggleFold(i) => {
+                if let Some(f) = &mut self.file
+                    && !f.folded.remove(&i)
+                {
+                    f.folded.insert(i);
+                }
+            }
+            Message::SortHeadings(sort) => self.sort_headings(sort),
+            Message::SortSearch(sort) => self.search_sort = sort,
+            Message::FilterHeadings(None) => self.heading_filter.clear(),
+            Message::FilterHeadings(Some(s)) if !self.heading_filter.remove(&s) => {
+                self.heading_filter.insert(s);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the heading list is flat (sorted or filtered), where
+    /// dragging to nest doesn't apply (S21 R5).
+    fn headings_flat(&self) -> bool {
+        crate::headings::flat(self.heading_sort(), &self.heading_filter)
+    }
+
     fn choose_agenda_files(&mut self, files: Option<Vec<String>>) {
         let Some(root) = self.root.clone() else {
             return;
@@ -1429,23 +1495,16 @@ impl App {
             Message::Picked(Some(root)) => self.open_chosen(root),
             Message::Picked(None) | Message::Tick => {}
             Message::Clock => self.new_day(chrono::Local::now().date_naive()),
-            Message::SortFiles(sort) => self.sort_files(sort),
-            Message::ExpandFiles(on) => self.files_expanded = on,
-            Message::ToggleFolder(path) => {
-                if !self.collapsed_folders.remove(&path) {
-                    self.collapsed_folders.insert(path);
-                }
-            }
+            m @ (Message::SortFiles(_)
+            | Message::ExpandFiles(_)
+            | Message::ToggleFolder(_)
+            | Message::ToggleFold(_)
+            | Message::SortHeadings(_)
+            | Message::SortSearch(_)
+            | Message::FilterHeadings(_)) => self.list_message(m),
             Message::SelectFile(path) => {
                 self.view = View::Files;
                 self.select_file(path);
-            }
-            Message::ToggleFold(i) => {
-                if let Some(f) = &mut self.file
-                    && !f.folded.remove(&i)
-                {
-                    f.folded.insert(i);
-                }
             }
             Message::Select(sel) => {
                 if let Some(f) = &mut self.file {
@@ -3080,7 +3139,10 @@ impl App {
                 if self.log_resize.is_some() {
                     return;
                 }
-                if !busy && let Some(i) = self.hover_heading {
+                if !busy
+                    && !self.headings_flat()
+                    && let Some(i) = self.hover_heading
+                {
                     self.drag = self.heading_ref(i).map(Drag::armed);
                 }
             }
@@ -3894,7 +3956,14 @@ impl App {
             }
             _ => return None,
         };
-        let order = search::order(self.search.as_deref()?);
+        let order = search::order(
+            self.search.as_deref()?,
+            &search::Arrange {
+                sort: self.search_sort,
+                filter: &self.heading_filter,
+                in_progress: self.config.headings.in_progress(),
+            },
+        );
         if order.is_empty() {
             return None;
         }
@@ -4060,6 +4129,31 @@ impl App {
         if plan.agenda_menu {
             self.agenda_place.menu = true;
         }
+        // S21: the heading list sorted or filtered (file order unless
+        // asked, as the order is remembered between runs).
+        {
+            use crate::headings::Sort;
+            let sort = match plan.heading_sort.as_deref() {
+                Some("status") => Sort::Status,
+                Some("deadline") => Sort::Deadline,
+                Some("scheduled") => Sort::Scheduled,
+                _ => Sort::File,
+            };
+            if self.heading_sort() != sort {
+                self.sort_headings(sort);
+            }
+        }
+        for chip in plan.heading_filter.as_deref().unwrap_or("").split(',') {
+            use crate::headings::Show;
+            let show = match chip.trim() {
+                "inprogress" => Some(Show::InProgress),
+                "todo" => Some(Show::Todo),
+                "done" => Some(Show::Done),
+                "notes" => Some(Show::Notes),
+                _ => None,
+            };
+            self.heading_filter.extend(show);
+        }
         match plan.menu.as_deref() {
             Some("heading") => {
                 let i = plan.heading.unwrap_or(0);
@@ -4214,6 +4308,11 @@ impl App {
                             typing: !self.search_input.trim().is_empty(),
                             history: &self.state.searches,
                             today: self.today,
+                            arrange: search::Arrange {
+                                sort: self.search_sort,
+                                filter: &self.heading_filter,
+                                in_progress: self.config.headings.in_progress(),
+                            },
                         },
                         self.search_meaning,
                         self.meaning.as_ref(),
@@ -4756,18 +4855,7 @@ impl App {
             .map_or_else(|| f.path.clone(), |(_, v)| v.clone());
         let mut items: Vec<Element<'_, Message>> = Vec::new();
         if crate::file::has_top(doc) {
-            let label = crate::file::TOP_LABEL;
-            items.push(
-                button(text(label).size(14).font(Font {
-                    style: font::Style::Italic,
-                    ..Font::DEFAULT
-                }))
-                .on_press(Message::Select(Selected::Intro))
-                .width(Fill)
-                .padding([4, 8])
-                .style(style::row(f.selected == Selected::Intro))
-                .into(),
-            );
+            items.push(intro_row(f.selected == Selected::Intro));
         }
         // The outline keeps the app's font; the chosen fonts are the note's.
         let ink = self.ink().ui();
@@ -4776,19 +4864,37 @@ impl App {
             .as_ref()
             .and_then(|d| self.drop_under(d))
             .map(|h| h.index);
-        for r in outline::rows(doc, &f.folded) {
-            let Some(h) = doc.heading(r.index) else {
+        // File order is the tree; a sort or a filter makes it flat, each
+        // heading with its path (S21 R5).
+        let sort = self.heading_sort();
+        let in_progress = self.config.headings.in_progress();
+        let flat = crate::headings::flat(sort, &self.heading_filter);
+        let shown = self.outline_rows(doc, f, sort, &in_progress);
+        if shown.is_empty() && !doc.headings().is_empty() {
+            items.push(
+                text("No headings match the filter")
+                    .size(13)
+                    .style(dim)
+                    .into(),
+            );
+        }
+        for (i, depth, toggle) in shown {
+            let Some(h) = doc.heading(i) else {
                 continue;
             };
-            let toggle = fold_toggle(&r);
-            let title_spans = f.titles.get(r.index).map_or(&[][..], Vec::as_slice);
-            let line = heading_line(h, title_spans, doc, self.today, ink);
-            let selected = f.selected == Selected::Heading(r.index);
-            let i = r.index;
+            let title_spans = f.titles.get(i).map_or(&[][..], Vec::as_slice);
+            let k = blossom_core::kind::kind(doc, i, &in_progress);
+            let line = heading_line(h, title_spans, doc, self.today, ink, k);
+            let line = if flat {
+                flat_line(line, doc, i, sort, k)
+            } else {
+                line
+            };
+            let selected = f.selected == Selected::Heading(i);
             let drop_here = drop_under == Some(i);
             items.push(
                 mouse_area(row![
-                    space::horizontal().width(depth_width(r.depth)),
+                    space::horizontal().width(depth_width(depth)),
                     toggle,
                     button(line)
                         .on_press(Message::Select(Selected::Heading(i)))
@@ -4814,6 +4920,7 @@ impl App {
             ]
             .align_y(iced::Center)
             .padding([10, 14]),
+            self.heading_controls(sort),
             scrollable(
                 Column::with_children(items)
                     .spacing(1)
@@ -4826,6 +4933,46 @@ impl App {
             )
             .height(Fill),
         ]
+        .into()
+    }
+
+    /// The headings the list shows, in order, each with its depth and fold
+    /// toggle: the outline tree, or flat when sorted or filtered (S21 R5).
+    fn outline_rows(
+        &self,
+        doc: &Document,
+        f: &OpenFile,
+        sort: crate::headings::Sort,
+        in_progress: &[String],
+    ) -> Vec<(usize, usize, Element<'_, Message>)> {
+        if crate::headings::flat(sort, &self.heading_filter) {
+            crate::headings::list(doc, sort, &self.heading_filter, in_progress)
+                .into_iter()
+                .map(|i| (i, 0, space::horizontal().width(0).into()))
+                .collect()
+        } else {
+            outline::rows(doc, &f.folded)
+                .into_iter()
+                .map(|r| (r.index, r.depth, fold_toggle(&r)))
+                .collect()
+        }
+    }
+
+    /// The heading list's sort menu and filter chips (S21 R1, R4).
+    fn heading_controls(&self, sort: crate::headings::Sort) -> Element<'_, Message> {
+        row![
+            pick_list(
+                crate::headings::Sort::ALL,
+                Some(sort),
+                Message::SortHeadings
+            )
+            .text_size(12)
+            .padding([2, 8]),
+            crate::headings::chips(&self.heading_filter),
+        ]
+        .spacing(8)
+        .align_y(iced::Center)
+        .padding(iced::Padding::default().left(14).right(14).bottom(6))
         .into()
     }
 
@@ -5441,11 +5588,20 @@ fn heading_line<'a>(
     doc: &Document,
     today: NaiveDate,
     ink: Ink,
+    kind: blossom_core::kind::Kind,
 ) -> Element<'a, Message> {
+    use blossom_core::kind::Kind;
     let done = is_done(h, doc);
     let mut first = row![].spacing(6).align_y(iced::Center);
     if let Some(k) = &h.keyword {
         first = first.push(chip(k.clone(), if done { Chip::Done } else { Chip::Todo }));
+    }
+    // Notes and journal entries are labelled where a task shows its
+    // keyword (S21 R6).
+    match kind {
+        Kind::Note => first = first.push(chip("Note".into(), Chip::Note)),
+        Kind::Journal => first = first.push(chip("Journal".into(), Chip::Journal)),
+        _ => {}
     }
     if let Some(p) = &h.priority {
         first = first.push(chip(format!("#{p}"), Chip::Priority));
@@ -5507,6 +5663,48 @@ pub(crate) fn note_chips<'a>(
         out.push(chip(short_date(e, today), Chip::Date));
     }
     out
+}
+
+/// The heading list's first row, for the text before the first heading.
+fn intro_row<'a>(selected: bool) -> Element<'a, Message> {
+    button(text(crate::file::TOP_LABEL).size(14).font(Font {
+        style: font::Style::Italic,
+        ..Font::DEFAULT
+    }))
+    .on_press(Message::Select(Selected::Intro))
+    .width(Fill)
+    .padding([4, 8])
+    .style(style::row(selected))
+    .into()
+}
+
+/// A heading's line in a flat (sorted or filtered) list: its path above
+/// it, and done items dimmed when sorted by status (S21 R2, R4).
+fn flat_line<'a>(
+    line: Element<'a, Message>,
+    doc: &Document,
+    index: usize,
+    sort: crate::headings::Sort,
+    kind: blossom_core::kind::Kind,
+) -> Element<'a, Message> {
+    let crumb = crate::headings::path(doc, index);
+    let line = if crumb.is_empty() {
+        line
+    } else {
+        column![text(crumb).size(11).style(dim), line]
+            .spacing(2)
+            .into()
+    };
+    if sort == crate::headings::Sort::Status && kind == blossom_core::kind::Kind::Done {
+        container(line)
+            .style(|theme: &Theme| container::Style {
+                text_color: Some(style::dim(theme)),
+                ..container::Style::default()
+            })
+            .into()
+    } else {
+        line
+    }
 }
 
 /// SCHEDULED and DEADLINE chips; red when past on an open item.
@@ -6499,6 +6697,43 @@ mod tests {
         assert_eq!(a.state.searches, ["t.garden", "one"]);
         let _ = a.update(Message::Setting(Setting::ClearSearches));
         assert_eq!(State::load(&state).searches, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_heading_list_sorts_filters_and_remembers() {
+        // S21 R1, R4, R5.
+        use crate::headings::{Show, Sort};
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.toml");
+        let mut a = loaded("* TODO a\n* DONE b\n* c\n").with_state(Some(state.clone()));
+        assert_eq!(a.heading_sort(), Sort::File);
+        assert!(!a.headings_flat());
+        let _ = a.update(Message::SortHeadings(Sort::Status));
+        assert_eq!(
+            State::load(&state).heading_sort(Path::new("/v/a.org")),
+            Sort::Status
+        );
+        assert!(a.headings_flat());
+        let _ = a.view();
+        // Chips toggle; All clears them.
+        let _ = a.update(Message::FilterHeadings(Some(Show::Done)));
+        let _ = a.update(Message::FilterHeadings(Some(Show::Todo)));
+        let _ = a.update(Message::FilterHeadings(Some(Show::Done)));
+        assert_eq!(
+            a.heading_filter.iter().copied().collect::<Vec<_>>(),
+            [Show::Todo]
+        );
+        let _ = a.view();
+        let _ = a.update(Message::FilterHeadings(None));
+        assert!(a.heading_filter.is_empty());
+        // No dragging to nest in a flat list.
+        a.hover_heading = Some(0);
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        assert!(a.drag.is_none());
+        let _ = a.update(Message::SortHeadings(Sort::File));
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        assert!(a.drag.is_some());
+        assert!(State::load(&state).heading_sort.is_empty());
     }
 
     #[test]
