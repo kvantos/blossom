@@ -152,8 +152,9 @@ fn layout(v: &View<'_>) -> (Vec<NaiveDate>, NaiveDate, Vec<Option<chrono_tz::Tz>
     (days, refday, zones, gutter)
 }
 
-/// The week's day headers and its untimed items.
-pub fn head<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
+/// The week's day headers, its ongoing items as bars across their days
+/// (S22 R6; scrolling past `band_height`) and its untimed items.
+pub fn head<'a>(cal: &'a Calendar, v: &View<'a>, band_height: f32) -> Element<'a, Message> {
     let (days, refday, zones, gutter) = layout(v);
     let header = Row::from_iter(
         zones
@@ -171,7 +172,13 @@ pub fn head<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
             .align_x(iced::Right),
         Row::from_iter(days.iter().map(|d| untimed(cal, *d, v))),
     ];
-    column![header, all_day]
+    let mut parts: Vec<Element<'a, Message>> = vec![header.into()];
+    if let Some(band) = super::timeline::week_band(cal, v, gutter, band_height) {
+        parts.push(band);
+    }
+    parts.push(all_day.into());
+    Column::with_children(parts)
+        .spacing(4)
         .padding(iced::Padding::default().left(8).right(14))
         .into()
 }
@@ -231,7 +238,7 @@ fn untimed<'a>(cal: &'a Calendar, d: NaiveDate, v: &View<'a>) -> Element<'a, Mes
     container(Column::with_children(chips).spacing(2))
         .width(Fill)
         .padding([3, 3])
-        .style(move |theme: &Theme| shade(theme, false))
+        .style(move |theme: &Theme| shade(theme, true))
         .into()
 }
 
@@ -289,19 +296,38 @@ pub fn chip<'a>(i: &'a Item, d: NaiveDate, v: &View<'a>) -> Element<'a, Message>
     hoverable(line, card(i, d, &v.prefs.zones, slot), &i.note)
 }
 
-/// Background for an hour slot: lighter in working hours.
+/// Background for an hour slot: the plain background outside working
+/// hours, a little raised in them (S22 R2). `off` also serves for cells
+/// that aren't hours.
 fn shade(theme: &Theme, off: bool) -> container::Style {
     let p = theme.extended_palette();
     let bg = p.background.base.color;
     let line = p.background.strong.color;
     container::Style {
-        background: Some(if off { style::mix(bg, line, 0.18) } else { bg }.into()),
+        background: Some(
+            if off {
+                bg
+            } else {
+                working(bg, theme.palette().primary, p.is_dark)
+            }
+            .into(),
+        ),
         border: iced::Border {
             color: style::mix(bg, line, 0.6),
             width: 0.5,
             radius: 0.0.into(),
         },
         ..container::Style::default()
+    }
+}
+
+/// Working hours' background: lighter than `bg` in a dark theme; in a
+/// light one, where white can't get lighter, a faint tint of `primary`.
+fn working(bg: iced::Color, primary: iced::Color, dark: bool) -> iced::Color {
+    if dark {
+        style::mix(bg, iced::Color::WHITE, 0.06)
+    } else {
+        style::mix(bg, primary, 0.07)
     }
 }
 
@@ -489,6 +515,32 @@ fn block<'a>(i: &'a Item, d: NaiveDate, v: &View<'a>, hours: f32) -> Element<'a,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn working_hours_are_the_marked_ones_in_every_theme() {
+        // S22 R2: off hours are the plain background; working hours
+        // differ from it, lighter in dark themes.
+        use crate::style::Colours;
+        use iced::theme::Mode;
+        let lum = |c: iced::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        for colours in Colours::ALL {
+            for mode in [Mode::Light, Mode::Dark] {
+                let theme = style::theme(colours, mode);
+                let p = theme.extended_palette();
+                let bg = p.background.base.color;
+                assert_eq!(shade(&theme, true).background, Some(bg.into()));
+                let on = working(bg, theme.palette().primary, p.is_dark);
+                let diff = (lum(on) - lum(bg)).abs()
+                    + (on.r - bg.r).abs()
+                    + (on.g - bg.g).abs()
+                    + (on.b - bg.b).abs();
+                assert!(diff > 0.02, "{colours:?} {mode:?}: too faint");
+                if mode == Mode::Dark {
+                    assert!(lum(on) > lum(bg), "{colours:?}: working hours not lighter");
+                }
+            }
+        }
+    }
 
     #[test]
     fn offsets() {

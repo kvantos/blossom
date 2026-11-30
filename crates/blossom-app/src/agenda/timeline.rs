@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use blossom_index::calendar::{Calendar, Span};
 use chrono::{Datelike, Days, NaiveDate};
-use iced::widget::{Column, Row, button, column, container, row, space, stack, text};
+use iced::widget::{Column, Row, button, column, container, row, scrollable, space, stack, text};
 use iced::{Element, Fill, Length, Theme};
 
 use super::{AgendaMsg, Scope, View, body_lines, card_box, colour, file_label, hoverable};
@@ -188,7 +188,9 @@ fn summary(spans: &[&Span], today: NaiveDate) -> (usize, usize, usize) {
 }
 
 /// The timeline.
-pub fn view<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
+/// The timeline: its header and the period's labels stay put, the rows
+/// scroll on their own once taller than `rows_height` (S22 R3).
+pub fn view<'a>(cal: &'a Calendar, v: &View<'a>, rows_height: f32) -> Element<'a, Message> {
     let (from, to) = v.place.shown(v.prefs);
     let visible = super::visible_spans(cal, v.place, v.prefs, v.today);
     let spans: Vec<&Span> = visible.iter().map(|i| &cal.ongoing[*i]).collect();
@@ -245,16 +247,22 @@ pub fn view<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
             );
         } else {
             parts.push(labels_row(v, from, to));
+            let mut rows: Vec<Element<'a, Message>> = Vec::new();
             let mut file: Option<&str> = None;
             for i in visible {
                 let s = &cal.ongoing[i];
                 let path = s.note.record.path.as_str();
                 if file != Some(path) {
                     file = Some(path);
-                    parts.push(file_row(path, v.slot(path)));
+                    rows.push(file_row(path, v.slot(path)));
                 }
-                parts.push(span_row(s, v, from, to, v.span_focused(i)));
+                rows.push(span_row(s, v, from, to, v.span_focused(i)));
             }
+            parts.push(
+                container(scrollable(Column::with_children(rows).spacing(4)))
+                    .max_height(rows_height)
+                    .into(),
+            );
         }
     }
     Column::with_children(parts)
@@ -298,13 +306,18 @@ fn file_row<'a>(path: &str, slot: usize) -> Element<'a, Message> {
     .into()
 }
 
+/// `1/3 · On track`.
+fn status_label(s: &Span, today: NaiveDate) -> String {
+    let label = Status::of(s, today).label();
+    match s.note.record.progress {
+        Some(p) => format!("{} · {label}", progress_label(p)),
+        None => label,
+    }
+}
+
 fn status_text<'a>(s: &Span, today: NaiveDate) -> Element<'a, Message> {
     let status = Status::of(s, today);
-    let mut label = status.label();
-    if let Some(p) = s.note.record.progress {
-        label = format!("{} · {label}", progress_label(p));
-    }
-    let t = text(label).size(11);
+    let t = text(status_label(s, today)).size(11);
     match status {
         Status::Late(_) => t
             .style(|theme: &Theme| text::Style {
@@ -322,6 +335,14 @@ fn span_row<'a>(
     to: NaiveDate,
     focused: bool,
 ) -> Element<'a, Message> {
+    let ring = move |theme: &Theme| container::Style {
+        border: if focused {
+            super::focus_ring(theme)
+        } else {
+            iced::Border::default()
+        },
+        ..container::Style::default()
+    };
     let left = column![
         text(super::plain_title(&s.note.record.title)).size(13),
         status_text(s, v.today)
@@ -330,14 +351,7 @@ fn span_row<'a>(
     .padding(iced::Padding::default().right(10));
     container(row![left, track(s, v, from, to)].align_y(iced::Center))
         .padding([0, 2])
-        .style(move |theme: &Theme| container::Style {
-            border: if focused {
-                super::focus_ring(theme)
-            } else {
-                iced::Border::default()
-            },
-            ..container::Style::default()
-        })
+        .style(ring)
         .into()
 }
 
@@ -346,16 +360,16 @@ fn gap<'a>(n: u16) -> Element<'a, Message> {
     space().width(Length::FillPortion(n)).into()
 }
 
-fn track<'a>(s: &'a Span, v: &View<'a>, from: NaiveDate, to: NaiveDate) -> Element<'a, Message> {
-    let n = days(from, to);
+/// Where a span sits among the days `from..=to`: days before it, its
+/// bar's days, and the days of its red "late" line up to today.
+fn placement(s: &Span, today: NaiveDate, from: NaiveDate, to: NaiveDate) -> (u16, u16, u16) {
     let start = s.start.max(from);
     let end = s.end.min(to);
-    let lead = offset(from, start);
     let len = if end >= start { days(start, end) } else { 0 };
-    let tail = match s.late(v.today) {
+    let tail = match s.late(today) {
         Some(_) => {
             let t0 = (s.end + Days::new(1)).max(from);
-            let t1 = v.today.min(to);
+            let t1 = today.min(to);
             if t1 >= t0 { days(t0, t1) } else { 0 }
         }
         None => 0,
@@ -363,15 +377,25 @@ fn track<'a>(s: &'a Span, v: &View<'a>, from: NaiveDate, to: NaiveDate) -> Eleme
     let lead = if len == 0 {
         offset(from, (s.end + Days::new(1)).max(from))
     } else {
-        lead
+        offset(from, start)
     };
-    let rest = n.saturating_sub(lead + len + tail);
-    let mut bars: Vec<Element<'a, Message>> = Vec::new();
+    (lead, len, tail)
+}
+
+/// A span's bar and late line, after `lead` days of nothing.
+fn pieces<'a>(
+    s: &'a Span,
+    v: &View<'a>,
+    from: NaiveDate,
+    to: NaiveDate,
+    (lead, len, tail): (u16, u16, u16),
+    out: &mut Vec<Element<'a, Message>>,
+) {
     if lead > 0 {
-        bars.push(gap(lead));
+        out.push(gap(lead));
     }
     if len > 0 {
-        bars.push(
+        out.push(
             container(bar(
                 s,
                 s.start < from,
@@ -384,7 +408,7 @@ fn track<'a>(s: &'a Span, v: &View<'a>, from: NaiveDate, to: NaiveDate) -> Eleme
         );
     }
     if tail > 0 {
-        bars.push(
+        out.push(
             container(
                 container(space())
                     .height(2)
@@ -399,6 +423,105 @@ fn track<'a>(s: &'a Span, v: &View<'a>, from: NaiveDate, to: NaiveDate) -> Eleme
             .into(),
         );
     }
+}
+
+/// Rows for spans at `(first day, days)` (in days from the week's start):
+/// each span goes in the first row where it shares no day, earliest
+/// first, as Google Calendar packs multi-day events (S22 R6). Indexes into
+/// `spans`, in order within each row.
+pub fn lanes(spans: &[(u16, u16)]) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by_key(|&i| (spans[i].0, std::cmp::Reverse(spans[i].1)));
+    let mut rows: Vec<(u16, Vec<usize>)> = Vec::new();
+    for i in order {
+        let (start, len) = spans[i];
+        match rows.iter_mut().find(|(free, _)| *free <= start) {
+            Some((free, row)) => {
+                *free = start + len;
+                row.push(i);
+            }
+            None => rows.push((start + len, vec![i])),
+        }
+    }
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// Week view's ongoing items: bars across their days, packed into rows,
+/// over the week's day columns; `gutter` wide on the left like the grid,
+/// scrolling past `max_height` (S22 R6).
+pub fn week_band<'a>(
+    cal: &'a Calendar,
+    v: &View<'a>,
+    gutter: f32,
+    max_height: f32,
+) -> Option<Element<'a, Message>> {
+    let (from, to) = v.place.shown(v.prefs);
+    let n = days(from, to);
+    let visible = super::visible_spans(cal, v.place, v.prefs, v.today);
+    if visible.is_empty() {
+        return None;
+    }
+    let places: Vec<(u16, u16, u16)> = visible
+        .iter()
+        .map(|&i| placement(&cal.ongoing[i], v.today, from, to))
+        .collect();
+    let extents: Vec<(u16, u16)> = places
+        .iter()
+        .map(|&(lead, len, tail)| (lead, (len + tail).max(1)))
+        .collect();
+    let rows = lanes(&extents).into_iter().map(|lane| {
+        let mut cells: Vec<Element<'a, Message>> = Vec::new();
+        let mut at = 0u16;
+        for k in lane {
+            let i = visible[k];
+            let (lead, len, tail) = places[k];
+            let mut piece = Vec::new();
+            pieces(&cal.ongoing[i], v, from, to, (0, len, tail), &mut piece);
+            if lead > at {
+                cells.push(gap(lead - at));
+            }
+            let focused = v.span_focused(i);
+            cells.push(
+                container(Row::from_vec(piece).width(Fill))
+                    .width(Length::FillPortion((len + tail).max(1)))
+                    .style(move |theme: &Theme| container::Style {
+                        border: if focused {
+                            super::focus_ring(theme)
+                        } else {
+                            iced::Border::default()
+                        },
+                        ..container::Style::default()
+                    })
+                    .into(),
+            );
+            at = lead + (len + tail).max(1);
+        }
+        if n > at {
+            cells.push(gap(n - at));
+        }
+        Row::from_vec(cells).width(Fill).height(24).into()
+    });
+    let bars = container(scrollable(Column::from_iter(rows).spacing(3).width(Fill)))
+        .width(Fill)
+        .max_height(max_height);
+    Some(
+        row![
+            container(text("Ongoing").size(11).style(dim))
+                .width(gutter)
+                .padding(iced::Padding::default().right(6).top(4))
+                .align_x(iced::Right),
+            bars,
+        ]
+        .into(),
+    )
+}
+
+fn track<'a>(s: &'a Span, v: &View<'a>, from: NaiveDate, to: NaiveDate) -> Element<'a, Message> {
+    let n = days(from, to);
+    let (lead, len, tail) = placement(s, v.today, from, to);
+    let rest = n.saturating_sub(lead + len + tail);
+    let mut bars: Vec<Element<'a, Message>> = Vec::new();
+    pieces(s, v, from, to, (lead, len, tail), &mut bars);
     if rest > 0 {
         bars.push(gap(rest));
     }
@@ -571,6 +694,19 @@ pub fn span_card<'a>(s: &Span, slot: usize) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spans_that_share_no_day_share_a_row() {
+        // S22 R6, as Google Calendar packs multi-day events: (first day,
+        // days) within the week.
+        assert_eq!(lanes(&[]), Vec::<Vec<usize>>::new());
+        // Mon–Wed and Thu–Sat fit one row; Tue–Fri needs another; the
+        // whole week a third, and it comes first as it starts first.
+        let spans = [(1, 3), (4, 3), (2, 4), (0, 7)];
+        assert_eq!(lanes(&spans), [vec![3], vec![0, 1], vec![2]]);
+        // Same start: the longer first.
+        assert_eq!(lanes(&[(0, 1), (0, 5), (1, 1)]), [vec![1], vec![0, 2]]);
+    }
     use blossom_core::{Document, Keywords};
     use blossom_index::calendar::build;
     use blossom_index::records;

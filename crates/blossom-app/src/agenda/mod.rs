@@ -440,7 +440,8 @@ pub fn focus_ring(theme: &Theme) -> iced::Border {
 }
 
 /// The month strip (Week and Month) and the timeline, each with a rule.
-fn upper<'a>(cal: &'a Calendar, v: &View<'a>) -> Vec<Element<'a, Message>> {
+/// The timeline's rows scroll on their own past `rows_height` (S22 R3).
+fn upper<'a>(cal: &'a Calendar, v: &View<'a>, rows_height: f32) -> Vec<Element<'a, Message>> {
     let mut parts: Vec<Element<'a, Message>> = Vec::new();
     if let Some(months) = v.place.strip() {
         // Folds to one line, like the timeline, so the week's hours get
@@ -475,22 +476,47 @@ fn upper<'a>(cal: &'a Calendar, v: &View<'a>) -> Vec<Element<'a, Message>> {
         }
         parts.push(rule::horizontal(1).into());
     }
-    parts.push(timeline::view(cal, v));
-    parts.push(rule::horizontal(1).into());
+    // Week shows its ongoing items in the week itself (S22 R6).
+    if v.place.scope != Scope::Week {
+        parts.push(timeline::view(cal, v, rows_height));
+        parts.push(rule::horizontal(1).into());
+    }
     parts
 }
 
-/// The week: strip, timeline and day headers scroll in the top part (at
-/// most half of `height`), the hour grid fills the rest.
+/// The week (S22 R3, R6): the strip stays put; the day headers with the
+/// time zones, the ongoing items' bars (scrolling on their own past four
+/// rows) and the "Due & planned" row are pinned; only the hour grid below
+/// them scrolls.
 fn week_page<'a>(cal: &'a Calendar, v: &View<'a>, height: f32) -> Element<'a, Message> {
-    let mut parts = upper(cal, v);
-    parts.push(week::head(cal, v));
+    let mut parts = upper(cal, v, 0.0);
+    parts.push(week::head(cal, v, (4.0 * 27.0_f32).min(height * 0.25)));
     let v2 = v.clone();
-    column![
-        container(scrollable(Column::with_children(parts))).max_height(height * 0.5),
-        responsive(move |size| week::grid(cal, &v2, week::hour_for(size.height))),
-    ]
-    .into()
+    parts.push(responsive(move |size| week::grid(cal, &v2, week::hour_for(size.height))).into());
+    Column::with_children(parts).into()
+}
+
+/// Month, Quarter and Year (S22 R3, R4). Month: the strip and timeline,
+/// then the month, which scrolls. Quarter and Year: the months first, then
+/// the timeline, each scrolling on its own.
+fn months_page<'a>(cal: &'a Calendar, v: &View<'a>, height: f32) -> Element<'a, Message> {
+    if v.place.scope == Scope::Month {
+        let mut parts = upper(cal, v, height * 0.25);
+        parts.push(scrollable(month::grid(cal, v)).height(Fill).into());
+        return Column::with_children(parts).into();
+    }
+    // A year's twelve months take what the timeline leaves; a quarter's
+    // three only what they need.
+    let months: Element<'a, Message> = if v.place.scope == Scope::Year {
+        scrollable(month::many(cal, v)).height(Fill).into()
+    } else {
+        container(scrollable(month::many(cal, v)))
+            .max_height(height * 0.6)
+            .into()
+    };
+    let mut parts: Vec<Element<'a, Message>> = vec![months, rule::horizontal(1).into()];
+    parts.extend(upper(cal, v, height * 0.3));
+    Column::with_children(parts).into()
 }
 
 /// The whole agenda pane.
@@ -503,17 +529,17 @@ pub fn view<'a>(v: &View<'a>) -> Element<'a, Message> {
     let Some(cal) = v.calendar else {
         return column![top, placeholder("Loading the agenda…")].into();
     };
-    let body: Element<'a, Message> = if v.place.scope == Scope::Week {
+    let body: Element<'a, Message> = {
         // The hour grid fills the window below the rest (S06 R8).
         let v = v.clone();
-        responsive(move |size| week_page(cal, &v, size.height)).into()
-    } else {
-        let mut parts = upper(cal, v);
-        parts.push(match v.place.scope {
-            Scope::Month => month::grid(cal, v),
-            _ => month::many(cal, v),
-        });
-        scrollable(Column::with_children(parts)).height(Fill).into()
+        responsive(move |size| {
+            if v.place.scope == Scope::Week {
+                week_page(cal, &v, size.height)
+            } else {
+                months_page(cal, &v, size.height)
+            }
+        })
+        .into()
     };
     let page: Element<'a, Message> = column![top, rule::horizontal(1), body].into();
     match focused_card(cal, v) {

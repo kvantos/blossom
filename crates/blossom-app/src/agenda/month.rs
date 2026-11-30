@@ -73,7 +73,8 @@ fn mini<'a>(
     scope: Option<Scope>,
 ) -> Element<'a, Message> {
     let (from, to) = v.place.shown(v.prefs);
-    let in_view = v.place.scope != Scope::Year && v.place.scope != Scope::Quarter;
+    // Only the week is boxed: a whole month of boxes says nothing (S22 R5).
+    let in_view = v.place.scope == Scope::Week;
     let weeks = weeks(month, v.prefs);
     let first = weeks.first().copied().unwrap_or(month);
     let head = Row::from_iter(letters(first).into_iter().map(|l| {
@@ -90,16 +91,38 @@ fn mini<'a>(
         head.into(),
     ];
     for w in weeks {
-        rows.push(
-            Row::from_iter((0..7).map(|i| {
-                let d = w + Days::new(i);
-                if d.month() != month.month() {
-                    return space().width(cell).height(cell * 0.92).into();
-                }
-                day_cell(d, cal, v, cell, scope, in_view && (from..=to).contains(&d))
-            }))
-            .into(),
-        );
+        let days = Row::from_iter((0..7).map(|i| {
+            let d = w + Days::new(i);
+            if d.month() != month.month() {
+                return space().width(cell).height(cell * 0.92).into();
+            }
+            day_cell(d, cal, v, cell, scope)
+        }));
+        // The shown week's days (this month's part of it) in one box with
+        // an accent line, not each day filled (S22 R5).
+        let shown: Vec<NaiveDate> = (0..7)
+            .map(|i| w + Days::new(i))
+            .filter(|d| in_view && d.month() == month.month() && (from..=to).contains(d))
+            .collect();
+        rows.push(match (shown.first(), shown.last()) {
+            (Some(a), Some(b)) => {
+                let lead = cell * f32::from(u16::try_from(offset(w, *a)).unwrap_or(0));
+                let len = f32::from(u16::try_from(offset(*a, *b) + 1).unwrap_or(7));
+                // Under the days, which stay clickable.
+                iced::widget::stack![
+                    iced::widget::row![
+                        space().width(lead),
+                        container(space())
+                            .width(cell * len)
+                            .height(cell * 0.92)
+                            .style(week_box),
+                    ],
+                    days,
+                ]
+                .into()
+            }
+            _ => days.into(),
+        });
     }
     Column::with_children(rows).spacing(2).into()
 }
@@ -110,17 +133,10 @@ fn day_cell<'a>(
     v: &View<'a>,
     cell: f32,
     scope: Option<Scope>,
-    in_view: bool,
 ) -> Element<'a, Message> {
     let today = d == v.today;
     let num = text(d.day().to_string()).size(if cell > 32.0 { 12 } else { 11 });
-    let num = if today {
-        num.font(bold()).style(|theme: &Theme| text::Style {
-            color: Some(theme.palette().primary),
-        })
-    } else {
-        num
-    };
+    let num = if today { num.font(bold()) } else { num };
     let dots = Row::from_iter(files_on(cal, d).into_iter().map(|path| {
         let slot = v.slot(&path);
         container(space())
@@ -151,23 +167,45 @@ fn day_cell<'a>(
     .style(move |theme: &Theme, status| {
         let p = theme.extended_palette();
         let mut s = button::text(theme, status);
-        if in_view {
-            s.background =
-                Some(style::mix(p.background.base.color, p.primary.base.color, 0.1).into());
-        }
-        if today {
-            s.border = iced::Border {
-                color: p.primary.base.color,
-                width: 1.5,
-                radius: 6.0.into(),
-            };
-        } else {
-            s.border.radius = 6.0.into();
-        }
+        s.border.radius = 6.0.into();
         s.text_color = p.background.base.text;
+        if today {
+            // Today: bold on the accent, in its contrasting text colour
+            // (S22 R5).
+            let (bg, ink) = today_colours(theme);
+            s.background = Some(bg.into());
+            s.text_color = ink;
+        }
         s
     })
     .into()
+}
+
+/// Days from `a` to `b`.
+fn offset(a: NaiveDate, b: NaiveDate) -> i64 {
+    (b - a).num_days().max(0)
+}
+
+/// The shown week's box: a light fill of the accent and a 2 px accent
+/// line (S22 R5).
+fn week_box(theme: &Theme) -> container::Style {
+    let p = theme.extended_palette();
+    container::Style {
+        background: Some(style::mix(p.background.base.color, p.primary.base.color, 0.12).into()),
+        border: iced::Border {
+            color: p.primary.base.color,
+            width: 2.0,
+            radius: 8.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Today's background and text: the accent, and the text colour the
+/// theme pairs with it.
+fn today_colours(theme: &Theme) -> (iced::Color, iced::Color) {
+    let p = theme.extended_palette();
+    (p.primary.base.color, p.primary.base.text)
 }
 
 /// The strip of three mini months above Week and Month.
@@ -293,6 +331,29 @@ pub fn grid<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn today_reads_well_in_every_theme() {
+        // S22 R5: WCAG AA (4.5:1) for today's number on its background.
+        fn lum(c: iced::Color) -> f32 {
+            let ch = |v: f32| {
+                if v <= 0.039_28 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        }
+        for colours in crate::style::Colours::ALL {
+            for mode in [iced::theme::Mode::Light, iced::theme::Mode::Dark] {
+                let (bg, ink) = today_colours(&crate::style::theme(colours, mode));
+                let (a, b) = (lum(bg), lum(ink));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 4.5, "{colours:?} {mode:?}: {ratio:.2}");
+            }
+        }
+    }
 
     #[test]
     fn weekday_letters_start_on_the_week_start() {
