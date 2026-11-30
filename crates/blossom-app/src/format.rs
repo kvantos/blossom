@@ -77,7 +77,7 @@ impl Format {
             Format::Italic => "Italic  /text/",
             Format::Underline => "Underline  _text_",
             Format::Strike => "Strikethrough  +text+",
-            Format::Code => "Code  ~text~",
+            Format::Code => "Code: ~text~ on one line; several lines become a code block",
             Format::Link => "Link  [[url][text]]",
             Format::List => "List  - item",
             Format::Checkbox => "Checkboxes  - [ ] item",
@@ -96,6 +96,103 @@ impl Format {
             _ => None,
         }
     }
+}
+
+/// The languages the code block menu offers (S23 R2); any other can be
+/// typed after `#+begin_src`.
+pub const LANGUAGES: [&str; 24] = [
+    "python",
+    "sh",
+    "bash",
+    "rust",
+    "sql",
+    "json",
+    "yaml",
+    "toml",
+    "js",
+    "ts",
+    "html",
+    "css",
+    "c",
+    "cpp",
+    "go",
+    "java",
+    "kotlin",
+    "swift",
+    "ruby",
+    "emacs-lisp",
+    "lua",
+    "dot",
+    "org",
+    "text",
+];
+
+/// The language box's list.
+pub fn languages() -> iced::widget::combo_box::State<String> {
+    iced::widget::combo_box::State::new(LANGUAGES.map(String::from).to_vec())
+}
+
+/// What a new code block starts with, before its language.
+const BEGIN: &str = "#+begin_src ";
+
+/// The Code button (S23 R1): `~code~` around a selection inside one line;
+/// a selection over several lines, or an empty line, becomes a
+/// `#+begin_src language` block (or stops being one). Whether the text
+/// changed.
+pub fn code(content: &mut Content, language: &str) -> bool {
+    let cursor = content.cursor();
+    let lines = match bounds(cursor) {
+        Some((a, b)) => a.line != b.line,
+        None => content
+            .line(cursor.position.line)
+            .is_some_and(|l| l.text.trim().is_empty()),
+    };
+    if lines {
+        block(content, language)
+    } else {
+        wrap(content, '~')
+    }
+}
+
+/// The lines the selection touches (not a last line it only reaches the
+/// start of), else the cursor's line, wrapped in `#+begin_src language` …
+/// `#+end_src`; lines that already are such a block are unwrapped. The
+/// language is selected afterwards, to type over (S23 R1, R2).
+pub fn block(content: &mut Content, language: &str) -> bool {
+    let cursor = content.cursor();
+    let (first, last) = match bounds(cursor) {
+        Some((a, b)) if b.line > a.line && b.column == 0 => (a.line, b.line - 1),
+        Some((a, b)) => (a.line, b.line),
+        None => (cursor.position.line, cursor.position.line),
+    };
+    let lines: Vec<String> = (first..=last)
+        .filter_map(|i| content.line(i).map(|l| l.text.into_owned()))
+        .collect();
+    let Some(end) = lines.last().map(String::len) else {
+        return false;
+    };
+    let is_begin = |l: &str| l.trim_start().to_lowercase().starts_with("#+begin_src");
+    let is_end = |l: &str| l.trim().eq_ignore_ascii_case("#+end_src");
+    content.move_to(Cursor {
+        position: Position {
+            line: last,
+            column: end,
+        },
+        selection: Some(Position {
+            line: first,
+            column: 0,
+        }),
+    });
+    if lines.len() >= 2 && is_begin(&lines[0]) && is_end(&lines[lines.len() - 1]) {
+        paste(content, &lines[1..lines.len() - 1].join("\n"));
+        return true;
+    }
+    paste(
+        content,
+        &format!("{BEGIN}{language}\n{}\n#+end_src", lines.join("\n")),
+    );
+    select(content, first, BEGIN.len(), BEGIN.len() + language.len());
+    true
 }
 
 /// Applies `f` to `content`; whether the text changed.
@@ -419,8 +516,14 @@ fn case(content: &mut Content, upper: bool) -> bool {
 }
 
 /// The toolbar above the editor; each button sends `Message::Format`, the
-/// level picker `Message::HeadingLevel` (`level` is the cursor line's).
-pub fn toolbar<'a>(level: usize) -> iced::Element<'a, crate::app::Message> {
+/// level picker `Message::HeadingLevel` (`level` is the cursor line's),
+/// the code block language box `Message::CodeBlock` (S23 R2; `languages`
+/// is its list, `language` the last one used).
+pub fn toolbar<'a>(
+    level: usize,
+    languages: &'a iced::widget::combo_box::State<String>,
+    language: Option<&'a String>,
+) -> iced::Element<'a, crate::app::Message> {
     use iced::widget::{container, row, text, tooltip};
     use iced::{Font, font};
 
@@ -475,8 +578,23 @@ pub fn toolbar<'a>(level: usize) -> iced::Element<'a, crate::app::Message> {
         tooltip::Position::Bottom,
     )
     .delay(std::time::Duration::from_millis(500));
+    let blocks = tooltip(
+        iced::widget::combo_box(languages, "Code block…", language, Message::CodeBlock)
+            .size(13)
+            .padding([2, 6])
+            .width(130),
+        container(
+            text("Put the lines in a code block for a language: type to find one, Enter takes it")
+                .size(12),
+        )
+        .padding([3, 8])
+        .style(crate::style::modal),
+        tooltip::Position::Bottom,
+    )
+    .delay(std::time::Duration::from_millis(500));
     row![picker]
         .extend(buttons)
+        .push(blocks)
         .spacing(2)
         .align_y(iced::Center)
         .wrap()
@@ -498,6 +616,49 @@ mod tests {
         let mut c = with(text, from, to);
         apply(&mut c, f);
         (c.text(), c.selection())
+    }
+
+    #[test]
+    fn code_is_inline_on_one_line_and_a_block_over_several() {
+        // S23 R1.
+        let mut c = with("a b c", 2, 3);
+        assert!(code(&mut c, "python"));
+        assert_eq!(c.text(), "a ~b~ c");
+        // Two lines: a block, the language selected.
+        let mut c = Content::with_text("x = 1\ny = 2\nrest");
+        c.move_to(Cursor {
+            position: Position { line: 1, column: 5 },
+            selection: Some(Position { line: 0, column: 2 }),
+        });
+        assert!(code(&mut c, "python"));
+        assert_eq!(
+            c.text(),
+            "#+begin_src python\nx = 1\ny = 2\n#+end_src\nrest"
+        );
+        assert_eq!(c.selection().as_deref(), Some("python"));
+        // Pressing it on the block takes it away.
+        c.move_to(Cursor {
+            position: Position { line: 3, column: 9 },
+            selection: Some(Position { line: 0, column: 0 }),
+        });
+        assert!(code(&mut c, "python"));
+        assert_eq!(c.text(), "x = 1\ny = 2\nrest");
+        // An empty line: an empty block for the language.
+        let mut c = Content::with_text("a\n\nb");
+        c.move_to(Cursor {
+            position: Position { line: 1, column: 0 },
+            selection: None,
+        });
+        assert!(block(&mut c, "sql"));
+        assert_eq!(c.text(), "a\n#+begin_src sql\n\n#+end_src\nb");
+        // A selection reaching only the start of a line leaves it out.
+        let mut c = Content::with_text("one\ntwo\nthree");
+        c.move_to(Cursor {
+            position: Position { line: 2, column: 0 },
+            selection: Some(Position { line: 0, column: 0 }),
+        });
+        assert!(block(&mut c, ""));
+        assert_eq!(c.text(), "#+begin_src \none\ntwo\n#+end_src\nthree");
     }
 
     #[test]

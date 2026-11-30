@@ -61,6 +61,8 @@ SCREENS = {
     "headings-status": {"BLOSSOM_SCREENSHOT_SORT": "status"},
     "headings-filter": {"BLOSSOM_SCREENSHOT_FILTER": "todo,notes"},
     "headings-journal": {"BLOSSOM_SCREENSHOT_FILE": "journal.org"},
+    "code-block": {"BLOSSOM_SCREENSHOT_HEADING": "7"},
+    "code-edit": {"BLOSSOM_SCREENSHOT_HEADING": "7", "BLOSSOM_SCREENSHOT_EDIT": "1"},
     "menu-file": {"BLOSSOM_SCREENSHOT_MENU": "file"},
     "log": {"BLOSSOM_SCREENSHOT_LOG": "1"},
     "diagram-new": {"BLOSSOM_SCREENSHOT_DIAGRAM": "new"},
@@ -97,6 +99,16 @@ SCHEDULED: {org_date(day(-10))} DEADLINE: {org_date(day(20))}
 Beans, peas, carrots and two kinds of lettuce.
 * Water the seedlings
 {org_date(day(1), "07:30-08:00")}
+* Watering timer
+The relay script on the shed's Raspberry Pi:
+#+begin_src python
+def water(minutes=10):
+    \"\"\"Open the valve for a while.\"\"\"
+    relay.on()
+    sleep(minutes * 60)  # seconds
+    relay.off()
+#+end_src
+: valve on GPIO 17
 """)
     (folder / "inbox.org").write_text(f"""* TODO Call the plumber :home:
 DEADLINE: {org_date(day(-1))}

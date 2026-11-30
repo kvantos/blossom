@@ -75,6 +75,16 @@ impl Show {
     }
 }
 
+/// The filter chips (shared by the heading list and the search results)
+/// and the search results' order, for as long as the app runs.
+#[derive(Clone, Debug, Default)]
+pub struct Arranging {
+    /// The chips that are on; none shows all (S21 R4).
+    pub filter: BTreeSet<Show>,
+    /// The search results' order; `File` is best match (S21 R7).
+    pub search_sort: Sort,
+}
+
 /// Whether the list is flat: sorted, or filtered (S21 R5).
 pub fn flat(sort: Sort, filter: &BTreeSet<Show>) -> bool {
     sort != Sort::File || !filter.is_empty()

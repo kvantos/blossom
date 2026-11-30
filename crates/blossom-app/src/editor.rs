@@ -115,7 +115,15 @@ pub fn format(mark: &Mark, theme: &Theme) -> Format<Font> {
                 ..Font::MONOSPACE
             }),
         ),
-        Kind::Code | Kind::Block => (Some(style::code_ink(theme)), None),
+        // Code and block lines: the code colour in a monospace font, even
+        // when the editor's font isn't one (S23 R4). The editor can't
+        // paint a line's background.
+        Kind::Code | Kind::Block => {
+            return Format {
+                color: Some(style::code_ink(theme)),
+                font: Some(Font::MONOSPACE),
+            };
+        }
         Kind::Strike | Kind::Underline => (Some(dim), None),
         Kind::Link => (Some(style::link(theme)), None),
     };

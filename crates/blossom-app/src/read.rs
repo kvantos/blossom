@@ -28,6 +28,8 @@ pub struct Ink {
     pub code: Font,
     /// Note text size.
     pub size: u32,
+    /// A dark theme: code blocks' syntax colours follow it (S23 R5).
+    pub dark: bool,
 }
 
 impl Ink {
@@ -40,6 +42,7 @@ impl Ink {
             body: fonts::named(settings.read_font.as_deref(), Font::DEFAULT),
             code: fonts::named(settings.editor_font.as_deref(), Font::MONOSPACE),
             size: settings.read_size,
+            dark: theme.extended_palette().is_dark,
         }
     }
 
@@ -65,6 +68,8 @@ pub struct Actions<M> {
     pub check: fn(usize) -> M,
     /// An image's button: the link path as written.
     pub image: fn(String) -> M,
+    /// A code block's Copy button: its text (S23 R3).
+    pub copy: fn(String) -> M,
 }
 
 /// An image for the read view.
@@ -217,27 +222,7 @@ fn block<'a, M: Clone + 'a>(
         Block::Code {
             language,
             text: code,
-        } => {
-            let body = text(code.as_str())
-                .font(ink.code)
-                .size(ink.size.saturating_sub(1));
-            let content: Element<'a, M> = match language {
-                Some(lang) if !lang.is_empty() => column![
-                    text(lang.as_str()).size(11).style(|t: &Theme| text::Style {
-                        color: Some(style::dim(t))
-                    }),
-                    body
-                ]
-                .spacing(4)
-                .into(),
-                _ => body.into(),
-            };
-            container(content)
-                .padding(10)
-                .width(Fill)
-                .style(style::code_block)
-                .into()
-        }
+        } => crate::code::view(language.as_deref(), code, ink, (on.copy)(code.clone())),
         Block::Quote(inner) => {
             container(column(inner.iter().map(|c| block(c, ink, on, pictures))).spacing(8))
                 .padding([8, 14])

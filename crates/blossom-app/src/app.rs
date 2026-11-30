@@ -127,10 +127,10 @@ pub struct App {
     root: Option<PathBuf>,
     files: Arc<Vec<FileInfo>>,
     collapsed_folders: HashSet<String>,
-    /// The heading list's filter chips; none shows all (S21 R4).
-    heading_filter: std::collections::BTreeSet<crate::headings::Show>,
-    /// The search results' order; file order means best match (S21 R7).
-    search_sort: crate::headings::Sort,
+    /// The filter chips and the search results' order (S21 R4, R7).
+    arranging: crate::headings::Arranging,
+    /// The code block language box's list (S23 R2).
+    code_languages: iced::widget::combo_box::State<String>,
     file: Option<OpenFile>,
     /// Disk state of files with unsaved or conflicting edits, and of the open file.
     disk: HashMap<String, DiskState>,
@@ -382,6 +382,10 @@ pub enum Message {
     FilterHeadings(Option<crate::headings::Show>),
     /// Order the search results (S21 R7).
     SortSearch(crate::headings::Sort),
+    /// Copy this text: a code block's Copy button (S23 R3).
+    CopyText(String),
+    /// Put the editor's lines in a code block for this language (S23 R2).
+    CodeBlock(String),
     /// Show every file in the sidebar (`true`) or only what fits.
     ExpandFiles(bool),
     /// The log panel's top edge was pressed: resizing starts.
@@ -523,8 +527,8 @@ impl App {
             root: None,
             files: Arc::new(Vec::new()),
             collapsed_folders: HashSet::new(),
-            heading_filter: std::collections::BTreeSet::new(),
-            search_sort: crate::headings::Sort::File,
+            arranging: crate::headings::Arranging::default(),
+            code_languages: crate::format::languages(),
             file: None,
             disk: HashMap::new(),
             log: Log::default(),
@@ -1193,10 +1197,10 @@ impl App {
                 }
             }
             Message::SortHeadings(sort) => self.sort_headings(sort),
-            Message::SortSearch(sort) => self.search_sort = sort,
-            Message::FilterHeadings(None) => self.heading_filter.clear(),
-            Message::FilterHeadings(Some(s)) if !self.heading_filter.remove(&s) => {
-                self.heading_filter.insert(s);
+            Message::SortSearch(sort) => self.arranging.search_sort = sort,
+            Message::FilterHeadings(None) => self.arranging.filter.clear(),
+            Message::FilterHeadings(Some(s)) if !self.arranging.filter.remove(&s) => {
+                self.arranging.filter.insert(s);
             }
             _ => {}
         }
@@ -1205,7 +1209,7 @@ impl App {
     /// Whether the heading list is flat (sorted or filtered), where
     /// dragging to nest doesn't apply (S21 R5).
     fn headings_flat(&self) -> bool {
-        crate::headings::flat(self.heading_sort(), &self.heading_filter)
+        crate::headings::flat(self.heading_sort(), &self.arranging.filter)
     }
 
     fn choose_agenda_files(&mut self, files: Option<Vec<String>>) {
@@ -1582,6 +1586,7 @@ impl App {
             }
             Message::Agenda(m) => return self.on_agenda(&m),
             Message::Format(f) => return self.format(f),
+            Message::CodeBlock(lang) => return self.code_block(lang),
             Message::HeadingLevel(l) => return self.heading_level(l),
             Message::CloseSearch => self.view = View::Files,
             Message::ShowSearch => {
@@ -2383,6 +2388,10 @@ impl App {
                 }
             }
             Message::CopyLog => return iced::clipboard::write(self.log.text()),
+            Message::CopyText(t) => {
+                self.say("Copied the block");
+                return iced::clipboard::write(t);
+            }
             Message::ClearLog => {
                 self.log.clear();
                 self.refresh_log();
@@ -3785,12 +3794,42 @@ impl App {
     }
 
     fn format(&mut self, f: crate::format::Format) -> Task<Message> {
-        self.edit_text(Group::Single, |c, _| crate::format::apply(c, f));
+        // Code: a block over several lines, in the last language (S23 R1).
+        let language = self.state.code_language.clone().unwrap_or_default();
+        self.edit_text(Group::Single, |c, _| match f {
+            crate::format::Format::Code => crate::format::code(c, &language),
+            f => crate::format::apply(c, f),
+        });
+        self.focus_editor()
+    }
+
+    /// The language box: the lines in a block for `language`, which is
+    /// remembered for the Code button (S23 R2).
+    fn code_block(&mut self, language: String) -> Task<Message> {
+        self.edit_text(Group::Single, |c, _| crate::format::block(c, &language));
+        if self.state.code_language.as_ref() != Some(&language) {
+            self.state.code_language = Some(language);
+            self.save_app_state();
+        }
+        self.focus_editor()
+    }
+
+    fn focus_editor(&self) -> Task<Message> {
         iced::widget::operation::focus(if self.capture.is_some() {
             capture_editor::EDITOR
         } else {
             EDITOR_ID
         })
+    }
+
+    /// The formatting toolbar for the editor whose cursor line is at
+    /// `level`.
+    fn format_toolbar(&self, level: usize) -> Element<'_, Message> {
+        crate::format::toolbar(
+            level,
+            &self.code_languages,
+            self.state.code_language.as_ref(),
+        )
     }
 
     /// Enter in the editor, continuing or ending a list.
@@ -3959,8 +3998,8 @@ impl App {
         let order = search::order(
             self.search.as_deref()?,
             &search::Arrange {
-                sort: self.search_sort,
-                filter: &self.heading_filter,
+                sort: self.arranging.search_sort,
+                filter: &self.arranging.filter,
                 in_progress: self.config.headings.in_progress(),
             },
         );
@@ -4152,7 +4191,7 @@ impl App {
                 "notes" => Some(Show::Notes),
                 _ => None,
             };
-            self.heading_filter.extend(show);
+            self.arranging.filter.extend(show);
         }
         match plan.menu.as_deref() {
             Some("heading") => {
@@ -4295,6 +4334,7 @@ impl App {
                 &keywords,
                 &self.settings,
                 panel,
+                self.format_toolbar(crate::format::cursor_level(&c.content)),
             ))
         } else if self.view == View::Search {
             // The results take the headings list's place; the reading pane
@@ -4309,8 +4349,8 @@ impl App {
                             history: &self.state.searches,
                             today: self.today,
                             arrange: search::Arrange {
-                                sort: self.search_sort,
-                                filter: &self.heading_filter,
+                                sort: self.arranging.search_sort,
+                                filter: &self.arranging.filter,
                                 in_progress: self.config.headings.in_progress(),
                             },
                         },
@@ -4868,7 +4908,7 @@ impl App {
         // heading with its path (S21 R5).
         let sort = self.heading_sort();
         let in_progress = self.config.headings.in_progress();
-        let flat = crate::headings::flat(sort, &self.heading_filter);
+        let flat = crate::headings::flat(sort, &self.arranging.filter);
         let shown = self.outline_rows(doc, f, sort, &in_progress);
         if shown.is_empty() && !doc.headings().is_empty() {
             items.push(
@@ -4945,8 +4985,8 @@ impl App {
         sort: crate::headings::Sort,
         in_progress: &[String],
     ) -> Vec<(usize, usize, Element<'_, Message>)> {
-        if crate::headings::flat(sort, &self.heading_filter) {
-            crate::headings::list(doc, sort, &self.heading_filter, in_progress)
+        if crate::headings::flat(sort, &self.arranging.filter) {
+            crate::headings::list(doc, sort, &self.arranging.filter, in_progress)
                 .into_iter()
                 .map(|i| (i, 0, space::horizontal().width(0).into()))
                 .collect()
@@ -4968,7 +5008,7 @@ impl App {
             )
             .text_size(12)
             .padding([2, 8]),
-            crate::headings::chips(&self.heading_filter),
+            crate::headings::chips(&self.arranging.filter),
         ]
         .spacing(8)
         .align_y(iced::Center)
@@ -5008,6 +5048,7 @@ impl App {
             link: Message::Link,
             check: Message::ToggleCheckbox,
             image: Message::ImageAction,
+            copy: Message::CopyText,
         };
         match (f.selected, heading) {
             (Selected::Heading(i), Some(h)) => {
@@ -5096,9 +5137,7 @@ impl App {
         if let Some(h) = heading {
             parts.push(self.metadata(h, doc));
         }
-        parts.push(crate::format::toolbar(crate::format::cursor_level(
-            &ed.content,
-        )));
+        parts.push(self.format_toolbar(crate::format::cursor_level(&ed.content)));
         let ink = self.ink();
         parts.push(
             text_editor(&ed.content)
@@ -6720,12 +6759,12 @@ mod tests {
         let _ = a.update(Message::FilterHeadings(Some(Show::Todo)));
         let _ = a.update(Message::FilterHeadings(Some(Show::Done)));
         assert_eq!(
-            a.heading_filter.iter().copied().collect::<Vec<_>>(),
+            a.arranging.filter.iter().copied().collect::<Vec<_>>(),
             [Show::Todo]
         );
         let _ = a.view();
         let _ = a.update(Message::FilterHeadings(None));
-        assert!(a.heading_filter.is_empty());
+        assert!(a.arranging.filter.is_empty());
         // No dragging to nest in a flat list.
         a.hover_heading = Some(0);
         let _ = a.update(Message::Pointer(Pointer::Pressed));
@@ -6734,6 +6773,37 @@ mod tests {
         let _ = a.update(Message::Pointer(Pointer::Pressed));
         assert!(a.drag.is_some());
         assert!(State::load(&state).heading_sort.is_empty());
+    }
+
+    #[test]
+    fn code_blocks_from_the_toolbar_remember_their_language() {
+        // S23 R1, R2.
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.toml");
+        let mut a = loaded("* one\nx = 1\ny = 2\n").with_state(Some(state.clone()));
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        let _ = a.update(Message::StartEditing);
+        let select = |a: &mut App, from: usize, to: usize| {
+            let ed = a.file.as_mut().unwrap().editor.as_mut().unwrap();
+            ed.content.move_to(text_editor::Cursor {
+                position: text_editor::Position { line: to, column: 5 },
+                selection: Some(text_editor::Position { line: from, column: 0 }),
+            });
+        };
+        select(&mut a, 1, 2);
+        let _ = a.update(Message::CodeBlock("python".into()));
+        assert_eq!(text_of(&a), "* one\n#+begin_src python\nx = 1\ny = 2\n#+end_src\n");
+        assert_eq!(State::load(&state).code_language.as_deref(), Some("python"));
+        let _ = a.view();
+        // The Code button over the block takes it away, and again puts it
+        // back in the remembered language.
+        select(&mut a, 1, 4);
+        let _ = a.update(Message::Format(crate::format::Format::Code));
+        assert_eq!(text_of(&a), "* one\nx = 1\ny = 2\n");
+        select(&mut a, 1, 2);
+        let _ = a.update(Message::Format(crate::format::Format::Code));
+        assert_eq!(text_of(&a), "* one\n#+begin_src python\nx = 1\ny = 2\n#+end_src\n");
+        let _ = a.update(Message::CopyText("x = 1".into()));
     }
 
     #[test]

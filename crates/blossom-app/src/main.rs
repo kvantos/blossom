@@ -8,6 +8,7 @@
 mod agenda;
 mod app;
 mod capture_editor;
+mod code;
 mod crash;
 mod desktop;
 mod diagram;

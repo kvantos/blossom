@@ -265,6 +265,7 @@ pub fn view<'a>(
     keywords: &Keywords,
     settings: &Settings,
     panel: Option<Element<'a, Message>>,
+    toolbar: Element<'a, Message>,
 ) -> Element<'a, Message> {
     let font = fonts::named(settings.editor_font.as_deref(), Font::MONOSPACE);
     let mut parts: Vec<Element<'a, Message>> = vec![header(c, templates, files)];
@@ -294,9 +295,7 @@ pub fn view<'a>(
         );
     }
     parts.extend(panel);
-    parts.push(crate::format::toolbar(crate::format::cursor_level(
-        &c.content,
-    )));
+    parts.push(toolbar);
     parts.push(
         text_editor(&c.content)
             .id(EDITOR)

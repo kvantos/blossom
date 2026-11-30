@@ -30,6 +30,9 @@ pub struct State {
     /// File (full path) → its heading list's order, when not file order
     /// (S21 R1).
     pub heading_sort: BTreeMap<String, crate::headings::Sort>,
+    /// The language of the last code block made with the toolbar (S23 R2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_language: Option<String>,
     /// The `AppImage`'s applications-menu entry: on, taken away in
     /// Settings, or not added yet (S24 R3).
     #[serde(skip_serializing_if = "Option::is_none")]
