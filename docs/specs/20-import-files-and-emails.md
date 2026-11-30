@@ -1,0 +1,73 @@
+# S20 Import files and emails
+
+Status: **Agreed** (user, 2026-11-30). Builds on [S07](07-capture-refile-archive.md) (capture), [S08](08-images-diagrams.md) (attachments) and [S09](09-search.md)/[S16](16-search-results-and-models.md) (models, search).
+
+## Goal
+Bring an email, PDF or office document into your notes. The original is kept in the vault. The note says what the file is about (a summary and tags) and links to it. Search finds words inside the file even when the note doesn't contain them.
+
+## Requirements
+### What a note gets
+- R1 **Email** (`.eml`, including Outlook's "Save as .eml") becomes one heading with the subject as its title. `:FROM:`, `:TO:`, `:DATE:` and `:MESSAGE_ID:` go in its properties. The body is converted to Org in full (paragraphs, lists, links, quotes, simple tables). Files attached to the email are saved as attachments and listed as links. Remote images and tracking pixels are dropped.
+- R2 **Documents** (`.pdf`, `.docx`, `.odt`, `.doc`, `.rtf`) become one heading with a link to the original, a summary of a few sentences and tags. The full text is not put in the note, even for short documents (*user, 2026-11-30: "what it's about should be enough"*).
+- R3 The heading's title comes from the document's own title (PDF metadata or `dc:title`, the first heading, or the first line), else from the file name. The original is named after that title (`invoice-2026-114.pdf`, not `scan0001.pdf`).
+- R4 Every imported heading has `:SOURCE:` (a link to the original), `:SHA256:` and `:IMPORTED:` (an inactive timestamp). Importing a file whose hash is already in the vault doesn't make a copy. Blossom says so and offers to open the existing note.
+- R5 Tags come from the tags you already use where they fit, plus at most two new ones, three to five in all (*user, 2026-11-30: new tags allowed*).
+- R6 Emails get a summary and tags too, above the converted body (*user, 2026-11-30*).
+
+### Finding the text
+- R7 The text taken from an imported file is searched by words and by meaning, and a hit opens the note that imported it. That text lives beside the index, like the vectors (S00 R1). It is rebuilt from the original when it is missing.
+
+### Ways in
+- R8 Dropping a file on the window or using **Import…** (the sidebar and Ctrl/Cmd+I) asks "Attach to this note" or "Import as a note". Import opens the capture editor (S07 R2) on the filled-in entry, so you can edit it before saving. Dropping several files makes one entry each.
+- R9 `blsm import FILE… [-t TEMPLATE] [--no-summary]` does the same without the editor, through `blossom_vault::ops` (S07 R4).
+- R10 Capture templates get org-capture's link placeholders (`%:from`, `%:to`, `%:subject`, `%:date`, `%:file`) and Blossom's own `%a` (the link to the original), `%(summary)` and `%(body)`. A built-in **Import** template is used when there is none in the config.
+- R11 Summarising runs in the background and doesn't stop you from editing the entry. Until it's ready the entry shows *"Summarising… (12 s)"*, and you can save without a summary.
+
+### Tools
+- R12 Text from PDFs comes from a pure-Rust reader. Layout doesn't matter, only the text.
+- R13 **Scans** (a PDF page without a text layer, or an image) are OCR'd. The built-in engine, `ocrs`, reads English (Latin alphabet) with no setup. For other languages (Slavic, Chinese, Japanese, …) you install Tesseract and its language packs (`brew install tesseract tesseract-lang`; `pacman -S tesseract tesseract-data-rus tesseract-data-chi_sim tesseract-data-jpn`), and Blossom uses it when it is on PATH, with every language installed for it. When the built-in engine finds no readable text, the note says how to install Tesseract. Settings → Import shows the engine in use and Tesseract's languages (*user, 2026-11-30*).
+- R14 `.doc` and `.rtf` need `pandoc` (`brew install pandoc`, `pacman -S pandoc`). Without it the file is still imported with its link and title. The note says *"No summary: install pandoc to read .doc files"*.
+- R15 Summaries come from a local model run by candle, downloaded once on first use like the search models (S09). The default is small and English-only. Bigger and multilingual models are options, and so is Server (Ollama, LM Studio). Off (link and title only) also works (*user, 2026-11-30*).
+
+### Safety
+- R16 Imported files are untrusted. Parsing runs in the worker with size and time limits: 100 MB per file, 500 pages, 60 s for OCR per page. When a file is too big or broken, it is imported with its link and the note says why. A broken file never crashes the app. The email and DOCX readers have fuzz targets (S11).
+
+## Design
+- **Storage:** the original goes in the note's attachments folder (S08: `notes/attachments/inbox/`), so refile and archive treat it like any attachment. It is **copied**, and the file you picked stays where it was (*user, 2026-11-30*).
+- **New crate `blossom-import`** (no file I/O, like `blossom-core`): `extract(bytes, kind) → Extracted { title, text, html_body, meta, attachments, pages_without_text }`. Readers:
+  - email: `mail-parser` (pure Rust; MIME, character sets, encoded words), with an HTML→Org walker (`html5ever`, or a hand-written walker over `quick-xml` for well-formed HTML);
+  - docx/odt: `zip` + `quick-xml`, both already in the build through other crates;
+  - pdf: `lopdf` with a small text extractor (or `pdf-extract`);
+  - doc/rtf: `pandoc -t plain` when it's on PATH.
+- **OCR** in `blossom-import::ocr`: built-in `ocrs` (pure Rust on `rten`, ~10 MB of models downloaded on first use; English) or `tesseract` when it's on PATH, given the languages from `tesseract --list-langs` (`-l eng+rus+chi_sim+jpn`; it picks the best match per word). `ocr = "auto"` uses Tesseract when it exists, else `ocrs`. The PDF pages without text need rasterising first. Pure-Rust PDF rendering is weak, so scanned PDFs get their embedded page images (scanners store one JPEG or CCITT image per page) and are OCR'd from those.
+- **Summary** in `blossom-semantic::summary` (it already has candle, tokenizers and the download code). Models, all GGUF Q4_K_M, pinned by revision and SHA-256 like S16's: **English (default)** SmolLM2-360M-Instruct (~0.27 GB, Apache-2.0, `quantized_llama`); **English, better** SmolLM2-1.7B-Instruct (~1.0 GB); **Multilingual** Qwen3-1.7B (~1.1 GB, `quantized_qwen3`); **Multilingual, better** Qwen3-4B (~2.5 GB). A summary test set (fixture documents → summaries that must name the key subject) decides whether 360M is good enough as the default. If it isn't, the default becomes SmolLM2-1.7B. The prompt asks for 2–4 sentences in the document's language and for tags as JSON, chosen from the vault's tag list first. The first ~3,000 tokens of text are used; for longer documents also the first page of each section. Rough speed on a laptop CPU: 3–8 s for 360M, 15–40 s for 1.7B, about a minute for 4B.
+- **Tags without a model:** for R5 the vault's tags are also ranked by meaning against the text with the search model already in use. That keeps tags consistent even when the summary model is off.
+- **Search (R7):** `blossom-index` gets an `attachment_text` field for the importing heading. The extracted text is cached as `<index dir>/text/<sha256>.txt`.
+- Config `[import]`: `summary = "english" | "english-better" | "multilingual" | "multilingual-better" | "server" | "off"`, `ocr = "auto" | "builtin" | "tesseract" | "off"`, `languages = ["eng", "rus"]`. Defaults need none of it.
+
+### Example
+```org
+* Invoice 2026-114 (ACME GmbH)                                :finance:invoice:
+  :PROPERTIES:
+  :SOURCE:   [[file:attachments/inbox/invoice-2026-114.pdf]]
+  :SHA256:   9f2c…
+  :IMPORTED: [2026-11-30 Mon 10:15]
+  :END:
+  Invoice from ACME GmbH for October hosting and support, €1,240.00,
+  payable by bank transfer within 14 days.
+```
+
+## Tasks
+- [ ] Agree the open questions; the user approves new dependencies (`mail-parser`, `lopdf`, `ocrs`/`rten`, maybe `html5ever`).
+- [ ] `blossom-import` crate: email reader + HTML→Org, fixtures from real Outlook `.eml` exports (with permission, scrubbed) → R1, R16
+- [ ] DOCX/ODT/PDF text and title; pandoc for `.doc`/`.rtf` → R2, R3, R12, R14
+- [ ] Import operation in `ops`: copy, hash, de-dupe, heading, attachments; `blsm import` → R4, R9
+- [ ] Capture template placeholders and the built-in Import template → R10
+- [ ] App: drop dialog, Import…, background summary in the capture editor → R8, R11
+- [ ] Summary model: download, load, prompt, tags; Server and Off; Settings → Import → R5, R6, R15
+- [ ] Attachment text in the index (words and meaning) → R7
+- [ ] OCR: built-in and tesseract; images from scanned PDFs → R13
+- [ ] Limits, fuzz targets, README section → R16
+
+## Decisions
+- 2026-11-30 (user): copy, don't move; new tags allowed; emails get a summary too; default summary model small and English-only, with bigger and multilingual options; OCR is `ocrs` for English, and Tesseract (installed by the user, found on PATH) for every other language; `.doc` through optional pandoc.

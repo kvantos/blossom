@@ -344,6 +344,8 @@ pub enum Message {
     CloseRequested,
     /// A second passed while the message line may fade.
     Tick,
+    /// A minute passed: the date may have changed (S22 R1).
+    Clock,
     /// Open or close the message log (`~`, Ctrl+Shift+M, the line's button).
     ToggleLog,
     /// Selecting and scrolling in the log (edits are ignored).
@@ -572,6 +574,16 @@ impl App {
     #[must_use]
     pub fn with_script(mut self, script: Option<Script>) -> App {
         self.script = script;
+        self
+    }
+
+    /// The app telling about the crash report at `report`, written last
+    /// time (S24 R2).
+    #[must_use]
+    pub fn with_crash_report(mut self, report: Option<&std::path::Path>) -> App {
+        if let Some(path) = report {
+            self.say(crate::crash::message(path));
+        }
         self
     }
 
@@ -911,6 +923,21 @@ impl App {
         }
     }
 
+    /// Moves "today" on when the date has changed, e.g. after a night with
+    /// the app open (S22 R1). An agenda showing the old today moves with it.
+    fn new_day(&mut self, today: NaiveDate) {
+        if today == self.today {
+            return;
+        }
+        let old = std::mem::replace(&mut self.today, today);
+        if self.agenda_place.anchor == old {
+            self.agenda_place.anchor = today;
+        }
+        if self.view == View::Agenda {
+            self.send_agenda();
+        }
+    }
+
     /// Asks the worker for the agenda's days.
     fn send_agenda(&self) {
         if let Some(w) = &self.worker {
@@ -1209,6 +1236,7 @@ impl App {
                 }
                 _ => None,
             }),
+            log::minute_ticker().map(|()| Message::Clock),
             if app.log.fading(Instant::now()) {
                 log::ticker().map(|()| Message::Tick)
             } else {
@@ -1284,6 +1312,7 @@ impl App {
             Message::PickFolder => return pick_folder(),
             Message::Picked(Some(root)) => self.open_chosen(root),
             Message::Picked(None) | Message::Tick => {}
+            Message::Clock => self.new_day(chrono::Local::now().date_naive()),
             Message::SortFiles(sort) => self.sort_files(sort),
             Message::ExpandFiles(on) => self.files_expanded = on,
             Message::ToggleFolder(path) => {
@@ -3239,9 +3268,11 @@ impl App {
         }
         let before = f.snapshot();
         if let (Some(ed), Some(range)) = (f.editor.as_mut(), d.section_range(i)) {
+            // Clamped: the edit may have shortened the cursor's line, and a
+            // cursor past the end panics in cosmic-text (S24 R1).
             let cursor = ed.content.cursor();
             *ed = SectionEditor::new(&d, range);
-            ed.content.move_to(cursor);
+            ed.content.move_to(clamp_cursor(&ed.content, cursor));
         }
         f.change(before, d, Group::Single);
         f.fill_inputs();
@@ -6257,6 +6288,27 @@ mod tests {
     }
 
     #[test]
+    fn the_date_moves_on_overnight() {
+        // S22 R1: an app left open past midnight shows the new day.
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::ShowAgenda);
+        let day = a.today;
+        let next = day.succ_opt().unwrap();
+        a.new_day(day);
+        assert_eq!(a.today, day);
+        a.new_day(next);
+        assert_eq!(a.today, next);
+        assert_eq!(a.agenda_place.anchor, next, "an agenda on today follows it");
+        // An agenda moved to another week stays where it was put.
+        a.agenda_place.anchor = day.pred_opt().unwrap();
+        let after = next.succ_opt().unwrap();
+        a.new_day(after);
+        assert_eq!(a.today, after);
+        assert_eq!(a.agenda_place.anchor, day.pred_opt().unwrap());
+        let _ = a.update(Message::Clock);
+    }
+
+    #[test]
     fn agenda_opens_headings_and_notices_offer_undo() {
         let mut a = loaded("* one\n* two\n");
         let _ = a.update(Message::ShowAgenda);
@@ -6963,6 +7015,46 @@ mod tests {
             text: None,
             repeat: false,
         })
+    }
+
+    #[test]
+    fn a_tag_change_keeps_the_editor_cursor_inside_the_text() {
+        // S24 R1: the editor's cursor at the end of a heading line that a
+        // removed tag shortens was put back past the end, and cosmic-text
+        // panicked ("shape_until_cursor invalid cursor") on the next layout.
+        let mut a = loaded("* buy milk  :home:errand:\nnote\n");
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        let _ = a.update(Message::StartEditing);
+        let end = "* buy milk  :home:errand:".len();
+        let at = |a: &App| {
+            a.file
+                .as_ref()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .content
+                .cursor()
+        };
+        let place = |a: &mut App, line, column| {
+            let ed = a.file.as_mut().unwrap().editor.as_mut().unwrap();
+            ed.content.move_to(text_editor::Cursor {
+                position: text_editor::Position { line, column },
+                selection: Some(text_editor::Position { line: 1, column: 4 }),
+            });
+        };
+        place(&mut a, 0, end);
+        assert_eq!(at(&a).position.column, end);
+        let _ = a.update(Message::TagRemove("errand".into()));
+        let _ = a.update(Message::TagRemove("home".into()));
+        assert_eq!(text_of(&a), "* buy milk\nnote\n");
+        let fits = |a: &App, p: text_editor::Position| {
+            let c = &a.file.as_ref().unwrap().editor.as_ref().unwrap().content;
+            c.line(p.line).is_some_and(|l| p.column <= l.text.len())
+        };
+        let c = at(&a);
+        assert!(fits(&a, c.position), "{c:?}");
+        assert!(c.selection.is_none_or(|p| fits(&a, p)), "{c:?}");
     }
 
     #[test]

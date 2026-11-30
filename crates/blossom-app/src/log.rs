@@ -288,17 +288,32 @@ pub fn ticker() -> iced::Subscription<()> {
     iced::Subscription::run(tick_stream)
 }
 
+/// Ticks once a minute, always: the app checks whether the date changed
+/// (S22 R1).
+pub fn minute_ticker() -> iced::Subscription<()> {
+    iced::Subscription::run(minute_stream)
+}
+
 fn tick_stream() -> impl iced::futures::Stream<Item = ()> {
+    ticks(Duration::from_secs(1))
+}
+
+fn minute_stream() -> impl iced::futures::Stream<Item = ()> {
+    ticks(Duration::from_secs(60))
+}
+
+/// A `()` every `period`.
+fn ticks(period: Duration) -> impl iced::futures::Stream<Item = ()> {
     use iced::futures::{SinkExt as _, StreamExt as _};
     iced::stream::channel(
         1,
-        async |mut out: iced::futures::channel::mpsc::Sender<()>| {
+        async move |mut out: iced::futures::channel::mpsc::Sender<()>| {
             let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
             // A thread, as the app's executor has no timer; it ends when the
             // subscription is dropped and the send fails.
             std::thread::spawn(move || {
                 loop {
-                    std::thread::sleep(Duration::from_secs(1));
+                    std::thread::sleep(period);
                     if tx.unbounded_send(()).is_err() {
                         break;
                     }

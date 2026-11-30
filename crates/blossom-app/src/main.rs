@@ -8,6 +8,7 @@
 mod agenda;
 mod app;
 mod capture_editor;
+mod crash;
 mod diagram;
 mod drag;
 mod draw;
@@ -107,6 +108,12 @@ fn main() -> iced::Result {
     }
     // ⌘Q on macOS ends the process without asking the app: save first.
     quit::install();
+    // A panic leaves a report; the next start says where (S24 R2).
+    let crashes = config::data_dir().map(|d| d.join("crashes"));
+    let last_report = crashes.as_deref().and_then(crash::take_unseen);
+    if let Some(dir) = crashes {
+        crash::install(dir);
+    }
     let config_path = config::default_path();
     let config = load_config(config_path.as_deref());
     let template = OpenVault::new(PathBuf::new(), &config);
@@ -137,7 +144,8 @@ fn main() -> iced::Result {
             );
             (
                 app.with_state(state::default_path())
-                    .with_script(walkthrough.clone()),
+                    .with_script(walkthrough.clone())
+                    .with_crash_report(last_report.as_deref()),
                 task,
             )
         },
