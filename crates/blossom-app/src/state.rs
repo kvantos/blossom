@@ -25,7 +25,16 @@ pub struct State {
     pub agenda_files: BTreeMap<String, Vec<String>>,
     /// Notes folder → the sidebar's order, when not by name (S18 R1).
     pub file_sort: BTreeMap<String, crate::tree::Sort>,
+    /// Earlier searches, newest first (S24 R7).
+    pub searches: Vec<String>,
+    /// The `AppImage`'s applications-menu entry: on, taken away in
+    /// Settings, or not added yet (S24 R3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_entry: Option<bool>,
 }
+
+/// How many searches are remembered.
+pub const SEARCHES: usize = 50;
 
 /// `state.toml` in the platform data folder.
 #[must_use]
@@ -34,6 +43,19 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 impl State {
+    /// Remembers `query` as the newest search: once (in any letter case),
+    /// at most [`SEARCHES`] (S24 R7). Whether anything changed.
+    pub fn remember_search(&mut self, query: &str) -> bool {
+        let query = query.trim();
+        if query.is_empty() || self.searches.first().is_some_and(|q| q == query) {
+            return false;
+        }
+        self.searches.retain(|q| !q.eq_ignore_ascii_case(query));
+        self.searches.insert(0, query.to_string());
+        self.searches.truncate(SEARCHES);
+        true
+    }
+
     /// The state at `path`; empty when missing or unreadable (it is only a
     /// convenience, so a broken file is not worth a message).
     #[must_use]
@@ -136,6 +158,23 @@ pub fn start_file(last: Option<&str>, inbox: &str, files: &[FileInfo]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn searches_are_remembered_newest_first_once() {
+        // S24 R7.
+        let mut s = State::default();
+        assert!(!s.remember_search("  "));
+        assert!(s.remember_search("garden"));
+        assert!(s.remember_search("t.work"));
+        assert!(!s.remember_search("t.work"));
+        assert!(s.remember_search(" Garden "));
+        assert_eq!(s.searches, ["Garden", "t.work"]);
+        for n in 0..60 {
+            s.remember_search(&format!("q{n}"));
+        }
+        assert_eq!(s.searches.len(), SEARCHES);
+        assert_eq!(s.searches[0], "q59");
+    }
 
     fn info(path: &str) -> FileInfo {
         FileInfo {

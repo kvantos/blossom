@@ -243,6 +243,10 @@ pub enum Setting {
     ShowModelFolder,
     /// Put the shown section back to its defaults (S10 R9).
     Reset(Section),
+    /// Forget the earlier searches (S24 R7).
+    ClearSearches,
+    /// Add or take away the `AppImage`'s applications-menu entry (S24 R3).
+    DesktopEntry(bool),
 }
 
 /// "Reset to defaults" for the shown section; nothing for Notes folder
@@ -308,6 +312,8 @@ pub struct SearchState<'a> {
     pub status: Option<&'a Status>,
     /// A notes folder is open (the download runs in its worker).
     pub vault_open: bool,
+    /// How many earlier searches are remembered (S24 R7).
+    pub searches: usize,
 }
 
 /// Everything the panel shows.
@@ -321,6 +327,9 @@ pub struct View<'a> {
     pub settings: &'a Settings,
     /// The installed fonts, `None` while being read.
     pub installed: Option<&'a Installed>,
+    /// Running as an `AppImage`: whether it is in the applications menu
+    /// (S24 R3). `None` otherwise.
+    pub desktop_entry: Option<bool>,
     /// The notes folder: the one open, else the config's.
     pub folder: Option<String>,
     /// The config file, to point at.
@@ -346,7 +355,7 @@ pub fn view(v: View<'_>) -> Element<'_, Message> {
     .spacing(2)
     .width(170);
     let body = match v.panel.section {
-        Section::Appearance => appearance(v.settings, v.installed),
+        Section::Appearance => appearance(v.settings, v.installed, v.desktop_entry),
         Section::Editor => editor(v.settings),
         Section::Agenda => agenda(v.settings, &v.panel.zones),
         Section::Notes => notes(v.folder, v.config_path),
@@ -362,13 +371,16 @@ pub fn view(v: View<'_>) -> Element<'_, Message> {
             ]
             .spacing(12)
             .height(v.body_height),
+            // Reset at the left, away from Close (S24 R8).
             row![
-                text("Esc closes").size(12).style(dim).width(Fill),
                 reset(v.panel.section),
+                iced::widget::space::horizontal().width(Fill),
+                text("Esc closes").size(12).style(dim),
                 button(text("Close").size(13))
                     .on_press(send(Setting::Close))
                     .padding([3, 10]),
             ]
+            .spacing(12)
             .align_y(iced::Center),
         ]
         .spacing(12),
@@ -434,7 +446,11 @@ fn colour_choices<'a>(s: &Settings) -> [Element<'a, Message>; 3] {
     })
 }
 
-fn appearance<'a>(s: &'a Settings, installed: Option<&Installed>) -> Element<'a, Message> {
+fn appearance<'a>(
+    s: &'a Settings,
+    installed: Option<&Installed>,
+    desktop_entry: Option<bool>,
+) -> Element<'a, Message> {
     let read = Choice(s.read_font.clone());
     let edit = Choice(s.editor_font.clone());
     let (read_list, edit_list) = installed.map_or_else(
@@ -477,7 +493,7 @@ fn appearance<'a>(s: &'a Settings, installed: Option<&Installed>) -> Element<'a,
         .text_size(14)
         .into()
     });
-    column![
+    let parts = column![
         heading("Colours"),
         Column::from_iter(colours).spacing(8),
         heading("Mode"),
@@ -506,8 +522,20 @@ fn appearance<'a>(s: &'a Settings, installed: Option<&Installed>) -> Element<'a,
         heading("Top bar"),
         Column::from_iter(labels).spacing(8),
     ]
-    .spacing(10)
-    .into()
+    .spacing(10);
+    let Some(on) = desktop_entry else {
+        return parts.into();
+    };
+    parts
+        .push(heading("Applications menu"))
+        .push(
+            toggler(on)
+                .label("Show Blossom in the applications menu, with its icon in the dock and task switcher")
+                .on_toggle(|on| send(Setting::DesktopEntry(on)))
+                .text_size(14)
+                .size(18),
+        )
+        .into()
 }
 
 /// The Emacs keys switch, and what the keys do.
@@ -695,6 +723,25 @@ fn search_section<'a>(p: &'a Panel, s: &SearchState<'a>) -> Element<'a, Message>
         }
         None => {}
     }
+    parts.push(heading("Search history"));
+    parts.push(
+        row![
+            text(match s.searches {
+                0 => "No earlier searches are remembered.".to_string(),
+                1 => "1 earlier search is remembered, for suggestions.".to_string(),
+                n => format!("{n} earlier searches are remembered, for suggestions."),
+            })
+            .size(13)
+            .width(Fill),
+            button(text("Clear").size(13))
+                .on_press_maybe((s.searches > 0).then(|| send(Setting::ClearSearches)))
+                .padding([3, 10])
+                .style(crate::style::outline),
+        ]
+        .spacing(12)
+        .align_y(iced::Center)
+        .into(),
+    );
     Column::with_children(parts).spacing(10).into()
 }
 

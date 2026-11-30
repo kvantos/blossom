@@ -77,6 +77,23 @@ pub struct Bar<'a> {
     pub meaning: bool,
     /// The screen whose icon is highlighted, if any.
     pub active: Active,
+    /// The window's width, to centre the search field in it.
+    pub width: f32,
+}
+
+/// The search field's width: at most 480, and leaving room on each side
+/// for the buttons, so it can sit in the middle of the window (S24 R9).
+fn field_width(labels: Labels, window: f32) -> f32 {
+    // About one button's width (icon, padding, label) and the spacing.
+    let button = match labels {
+        Labels::None => 36.0,
+        Labels::Below => 64.0,
+        Labels::Beside => 104.0,
+    } + 6.0;
+    // The right side holds Agenda, Capture and Settings; the left side as
+    // much, so the field stays in the middle.
+    let room = window - 16.0 - 2.0 * (3.0 * button + 12.0);
+    room.clamp(160.0, 480.0)
 }
 
 /// The screen a top bar icon stands for, when it shows.
@@ -152,10 +169,10 @@ pub fn view(bar: &Bar<'_>) -> Element<'static, Message> {
     )
     .id(search::INPUT)
     .on_input(Message::SearchInput)
-    .on_submit(Message::ShowSearch)
+    .on_submit(Message::SubmitSearch)
     .size(14)
     .padding([5, 10])
-    .width(Fill);
+    .width(field_width(labels, bar.width));
     let field: Element<'static, Message> = if labels == Labels::None {
         tooltip(
             field,
@@ -175,42 +192,51 @@ pub fn view(bar: &Bar<'_>) -> Element<'static, Message> {
         if bar.sidebar { "Hide" } else { "Show" },
         AppKey::Sidebar.hint()
     );
+    // [Sidebar] … [Search] [Agenda] [Capture] … [Settings]: the two sides
+    // share what's left equally, so the field is in the middle (S24 R9).
+    let left = container(item(
+        labels,
+        &SIDEBAR,
+        "Sidebar",
+        sidebar_hint,
+        Message::ToggleSidebar,
+        false,
+    ))
+    .width(Fill);
     container(
         row![
-            item(
-                labels,
-                &SIDEBAR,
-                "Sidebar",
-                sidebar_hint,
-                Message::ToggleSidebar,
-                false,
-            ),
-            container(field).max_width(480).width(Fill),
-            Space::new().width(Fill),
-            item(
-                labels,
-                &AGENDA,
-                "Agenda",
-                format!("Agenda ({})", AppKey::Agenda.hint()),
-                Message::ShowAgenda,
-                bar.active == Active::Agenda,
-            ),
-            item(
-                labels,
-                &CAPTURE,
-                "Capture",
-                format!("Capture a note ({})", AppKey::Capture.hint()),
-                Message::OpenCapture,
-                bar.active == Active::Capture,
-            ),
-            item(
-                labels,
-                &SETTINGS,
-                "Settings",
-                format!("Settings ({})", AppKey::Settings.hint()),
-                Message::Setting(Setting::Open),
-                false,
-            ),
+            left,
+            field,
+            row![
+                item(
+                    labels,
+                    &AGENDA,
+                    "Agenda",
+                    format!("Agenda ({})", AppKey::Agenda.hint()),
+                    Message::ShowAgenda,
+                    bar.active == Active::Agenda,
+                ),
+                item(
+                    labels,
+                    &CAPTURE,
+                    "Capture",
+                    format!("Capture a note ({})", AppKey::Capture.hint()),
+                    Message::OpenCapture,
+                    bar.active == Active::Capture,
+                ),
+                Space::new().width(Fill),
+                item(
+                    labels,
+                    &SETTINGS,
+                    "Settings",
+                    format!("Settings ({})", AppKey::Settings.hint()),
+                    Message::Setting(Setting::Open),
+                    false,
+                ),
+            ]
+            .spacing(6)
+            .align_y(iced::Center)
+            .width(Fill),
         ]
         .spacing(6)
         .align_y(iced::Center),
@@ -224,6 +250,17 @@ pub fn view(bar: &Bar<'_>) -> Element<'static, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_field_leaves_room_for_the_buttons() {
+        // S24 R9: full width on a wide window, smaller on a narrow one,
+        // never unusably small.
+        assert!((field_width(Labels::Below, 1400.0) - 480.0).abs() < f32::EPSILON);
+        let narrow = field_width(Labels::Below, 800.0);
+        assert!(narrow < 480.0 && narrow > 160.0, "{narrow}");
+        assert!(field_width(Labels::None, 800.0) > narrow);
+        assert!((field_width(Labels::Beside, 400.0) - 160.0).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn icons_parse() {

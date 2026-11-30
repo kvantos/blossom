@@ -362,7 +362,7 @@ fn contract_in(path: &Path, home: Option<&Path>) -> String {
 /// vault, named after the folder plus a stable hash of its full path.
 #[must_use]
 pub fn index_dir(vault: &Path) -> Option<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "blossom")?;
+    let cache = cache_dir()?;
     let full = vault.canonicalize().unwrap_or_else(|_| vault.to_path_buf());
     let name: String = full
         .file_name()
@@ -378,18 +378,123 @@ pub fn index_dir(vault: &Path) -> Option<PathBuf> {
         })
         .collect();
     let hash = fnv1a(full.to_string_lossy().as_bytes());
-    Some(
-        dirs.cache_dir()
-            .join("index")
-            .join(format!("{name}-{hash:016x}")),
-    )
+    Some(cache.join("index").join(format!("{name}-{hash:016x}")))
 }
 
-/// The platform data folder (`~/.local/share/blossom` on Linux,
-/// `~/Library/Application Support/blossom` on macOS), for downloaded models.
+/// The data folder, for downloaded models and the app's state:
+/// `$XDG_DATA_HOME/blossom`, else `~/.local/share/blossom`, on Linux and
+/// macOS alike (S24 R4; macOS used `~/Library/Application Support`).
 #[must_use]
 pub fn data_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "blossom").map(|d| d.data_dir().to_path_buf())
+    data_home().map(|d| d.join("blossom"))
+}
+
+/// `$XDG_DATA_HOME`, else `~/.local/share`: where desktop entries and
+/// icons go on Linux.
+#[must_use]
+pub fn data_home() -> Option<PathBuf> {
+    xdg("XDG_DATA_HOME", ".local/share")
+}
+
+/// The cache folder, for indexes and vectors: `$XDG_CACHE_HOME/blossom`,
+/// else `~/.cache/blossom`, on Linux and macOS alike (S24 R4).
+#[must_use]
+pub fn cache_dir() -> Option<PathBuf> {
+    xdg("XDG_CACHE_HOME", ".cache").map(|d| d.join("blossom"))
+}
+
+/// `$var` when it is an absolute path, else `~/fallback`.
+fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home().map(|h| h.join(fallback)))
+}
+
+/// Moves the data and cache folders older versions used on macOS
+/// (`~/Library/Application Support/blossom`, `~/Library/Caches/blossom`)
+/// to [`data_dir`] and [`cache_dir`], once. What was moved, for the user;
+/// nothing on Linux, where the folders were already these.
+#[must_use]
+pub fn move_old_folders() -> Vec<String> {
+    let Some(old) = directories::ProjectDirs::from("", "", "blossom") else {
+        return Vec::new();
+    };
+    let pairs = [
+        (old.data_dir().to_path_buf(), data_dir()),
+        (old.cache_dir().to_path_buf(), cache_dir()),
+    ];
+    let mut said = Vec::new();
+    for (from, to) in pairs {
+        let Some(to) = to else { continue };
+        if from == to {
+            continue;
+        }
+        match move_folder(&from, &to) {
+            Ok(false) => {}
+            Ok(true) => said.push(format!(
+                "Moved {} to {}, the same folder as on Linux",
+                contract(&from),
+                contract(&to)
+            )),
+            Err(e) => said.push(format!(
+                "Couldn't move {} to {}: {e}",
+                contract(&from),
+                contract(&to)
+            )),
+        }
+    }
+    said
+}
+
+/// Moves what's in `from` into `to`, keeping anything already in `to`,
+/// then removes `from` if it ended up empty. Whether anything moved.
+///
+/// # Errors
+/// When a file can't be moved or copied.
+pub fn move_folder(from: &Path, to: &Path) -> std::io::Result<bool> {
+    if !from.is_dir() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(to)?;
+    let mut moved = false;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if target.exists() {
+            continue;
+        }
+        // A rename on one disk; a copy (then removal) across disks.
+        if std::fs::rename(entry.path(), &target).is_err() {
+            copy_all(&entry.path(), &target)?;
+            remove_all(&entry.path())?;
+        }
+        moved = true;
+    }
+    // Left alone when something stayed (it was already in `to`).
+    let _ = std::fs::remove_dir(from);
+    Ok(moved)
+}
+
+fn copy_all(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_all(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
+fn remove_all(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
 }
 
 /// FNV-1a: stable across Rust versions, unlike `DefaultHasher`.
@@ -402,6 +507,38 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_folders_move_without_replacing_anything() {
+        // S24 R4: the macOS folders move to the Linux ones once.
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        assert!(!move_folder(&old, &new).unwrap());
+        std::fs::create_dir_all(old.join("models/bge")).unwrap();
+        std::fs::write(old.join("models/bge/model.safetensors"), "weights").unwrap();
+        std::fs::write(old.join("state.toml"), "old").unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("state.toml"), "new").unwrap();
+        assert!(move_folder(&old, &new).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(new.join("models/bge/model.safetensors")).unwrap(),
+            "weights"
+        );
+        // What was already there stays; the old copy stays with it.
+        assert_eq!(
+            std::fs::read_to_string(new.join("state.toml")).unwrap(),
+            "new"
+        );
+        assert!(old.join("state.toml").exists() && !old.join("models").exists());
+        // Copying works too (as across disks).
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(a.join("x")).unwrap();
+        std::fs::write(a.join("x/f"), "1").unwrap();
+        copy_all(&a, &b).unwrap();
+        remove_all(&a).unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("x/f")).unwrap(), "1");
+        assert!(!a.exists());
+    }
 
     #[test]
     fn parses_semantic_table() {

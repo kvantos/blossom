@@ -125,6 +125,10 @@ fn parse_now(s: &str) -> Result<NaiveDateTime, String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Older versions kept models and indexes elsewhere on macOS (S24 R4).
+    for line in blossom_vault::config::move_old_folders() {
+        eprintln!("blsm: {line}");
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

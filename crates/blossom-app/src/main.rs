@@ -9,6 +9,7 @@ mod agenda;
 mod app;
 mod capture_editor;
 mod crash;
+mod desktop;
 mod diagram;
 mod drag;
 mod draw;
@@ -108,9 +109,13 @@ fn main() -> iced::Result {
     }
     // ⌘Q on macOS ends the process without asking the app: save first.
     quit::install();
+    // Older versions kept models and indexes elsewhere on macOS (S24 R4).
+    let mut told = config::move_old_folders();
     // A panic leaves a report; the next start says where (S24 R2).
     let crashes = config::data_dir().map(|d| d.join("crashes"));
-    let last_report = crashes.as_deref().and_then(crash::take_unseen);
+    if let Some(report) = crashes.as_deref().and_then(crash::take_unseen) {
+        told.push(crash::message(&report));
+    }
     if let Some(dir) = crashes {
         crash::install(dir);
     }
@@ -145,7 +150,8 @@ fn main() -> iced::Result {
             (
                 app.with_state(state::default_path())
                     .with_script(walkthrough.clone())
-                    .with_crash_report(last_report.as_deref()),
+                    .with_messages(&told)
+                    .with_desktop_entry(desktop::appimage()),
                 task,
             )
         },

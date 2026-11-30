@@ -134,8 +134,9 @@ If Blossom can't download for you (no internet on that computer, a proxy),
 download the model's three files yourself and let Blossom check and copy
 them: **Settings → Search by meaning → Install from folder…**. Or copy them
 into the model's folder yourself; **Show folder** opens it. The folder is
-`~/.local/share/blossom/models/<id>/` on Linux and
-`~/Library/Application Support/blossom/models/<id>/` on macOS, where `<id>`
+`~/.local/share/blossom/models/<id>/` on both Linux and macOS (older
+versions used `~/Library/Application Support/blossom` on macOS; Blossom
+moves it on first start), where `<id>`
 is, for example, `bge-small-en-v1.5-5c38ec7` (Settings shows the exact
 one). For the default English model:
 

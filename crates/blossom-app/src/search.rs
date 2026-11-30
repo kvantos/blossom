@@ -14,6 +14,7 @@
 //! headings, or what went wrong.
 
 use blossom_index::{Note, Query};
+use chrono::NaiveDate;
 use iced::widget::{Column, button, column, container, progress_bar, row, scrollable, text};
 use iced::{Element, Fill};
 
@@ -49,16 +50,31 @@ const MEANING_EXAMPLES: [(&str, &str); 3] = [
     ("t.work how did the budget talks go", "filters still narrow"),
 ];
 
-/// The whole search pane. `results` are for `input` and the switch (stale
-/// ones are dropped before they get here); `None` while waiting for the
-/// first. `status` is how search by meaning is getting on.
+/// What the search pane shows besides the results.
+pub struct Pane<'a> {
+    /// The query the results are for (what was typed, or the search run
+    /// with Enter once the field is cleared).
+    pub query: &'a str,
+    /// The field still holds the query (it's being typed).
+    pub typing: bool,
+    /// Earlier searches, newest first (S24 R7).
+    pub history: &'a [String],
+    /// For the date chips.
+    pub today: NaiveDate,
+}
+
+/// The whole search pane. `results` are for the pane's query and the
+/// switch (stale ones are dropped before they get here); `None` while
+/// waiting for the first. `status` is how search by meaning is getting on.
 pub fn view<'a>(
-    input: &'a str,
+    pane: &Pane<'a>,
     meaning: bool,
     status: Option<&'a Status>,
     results: Option<&'a SearchResults>,
     current: Option<(&'a str, Selected)>,
 ) -> Element<'a, Message> {
+    let input = pane.query;
+    let today = pane.today;
     let mode = |label: &'static str, on: bool, hint: &'static str| {
         crate::app::with_hint(
             button(text(label).size(12))
@@ -68,32 +84,30 @@ pub fn view<'a>(
             hint,
         )
     };
-    // One line: a long query is cut, and shown whole in the hint (S16
-    // R13, UX review F18).
+    // The whole query, wrapping (S24 R6). Once the field was cleared, a
+    // click puts the query back in it to change it.
     let query = input.trim();
-    let (title, whole) = if query.is_empty() {
-        ("Search".to_string(), "Search".to_string())
+    let title: Element<'a, Message> = if query.is_empty() {
+        text("Search").size(16).font(bold()).into()
     } else {
-        let short: String = if query.chars().count() > 22 {
-            format!("{}…", query.chars().take(21).collect::<String>())
+        let words = text(format!("Results for “{query}”"))
+            .size(16)
+            .font(bold())
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+        if pane.typing {
+            words.into()
         } else {
-            query.to_string()
-        };
-        (
-            format!("Results for “{short}”"),
-            format!("Results for “{query}”"),
-        )
+            crate::app::with_hint(
+                button(words)
+                    .on_press(Message::EditQuery)
+                    .padding(0)
+                    .style(button::text),
+                "Change this search",
+            )
+        }
     };
     let header = row![
-        container(crate::app::with_hint(
-            text(title)
-                .size(16)
-                .font(bold())
-                .wrapping(iced::widget::text::Wrapping::None),
-            whole,
-        ))
-        .width(Fill)
-        .clip(true),
+        container(title).width(Fill),
         mode(
             "Words",
             !meaning,
@@ -116,8 +130,13 @@ pub fn view<'a>(
     .align_y(iced::Center)
     .padding([10, 14]);
     let mut parts: Vec<Element<'a, Message>> = Vec::new();
+    if query.is_empty() {
+        earlier("Recent searches", recent(pane.history), &mut parts);
+    } else if pane.typing {
+        earlier("Earlier searches", matches(pane.history, query), &mut parts);
+    }
     if meaning {
-        meaning_view(input, status, results, current, &mut parts);
+        meaning_view(input, status, results, current, today, &mut parts);
     } else if input.trim().is_empty() {
         examples(
             "Type words to find headings, or filter:",
@@ -125,7 +144,7 @@ pub fn view<'a>(
             &mut parts,
         );
     } else if let Some(r) = results {
-        results_view(r, current, &mut parts);
+        results_view(r, current, today, &mut parts);
     }
     column![
         header,
@@ -201,6 +220,7 @@ fn meaning_view<'a>(
     status: Option<&'a Status>,
     results: Option<&'a SearchResults>,
     current: Option<(&'a str, Selected)>,
+    today: NaiveDate,
     parts: &mut Vec<Element<'a, Message>>,
 ) {
     if let Some(s) = status
@@ -243,7 +263,7 @@ fn meaning_view<'a>(
     }
     parts.push(text("Closest first").size(13).style(dim).into());
     for n in &r.notes {
-        parts.push(meaning_row(n, is_current(n, current)));
+        parts.push(meaning_row(n, is_current(n, current), today));
     }
 }
 
@@ -317,7 +337,7 @@ fn bar<'a>(done: u64, total: u64) -> Element<'a, Message> {
 }
 
 /// A result by meaning: the heading, its file, and its first body line.
-fn meaning_row(n: &Note, current: bool) -> Element<'_, Message> {
+fn meaning_row(n: &Note, current: bool, today: NaiveDate) -> Element<'_, Message> {
     let r = &n.record;
     let mut title = row![].spacing(6).align_y(iced::Center);
     if let Some(k) = &r.keyword {
@@ -329,12 +349,11 @@ fn meaning_row(n: &Note, current: bool) -> Element<'_, Message> {
     if let Some(p) = &r.priority {
         title = title.push(chip(format!("#{p}"), Chip::Priority));
     }
-    title = title.push(text(r.title.as_str()).size(14));
-    if !r.tags.is_empty() {
-        title = title.push(chip(format!(":{}:", r.tags.join(":")), Chip::Tag));
-    }
-    title = title.push(text(r.path.as_str()).size(12).style(dim));
-    let mut body = column![title].spacing(2);
+    title = title.push(text(r.title.as_str()).size(14).width(Fill));
+    // Tags and dates on their own line, as in the heading list (S24 R5).
+    let mut chips = crate::app::note_chips(n, today);
+    chips.push(text(r.path.as_str()).size(12).style(dim).into());
+    let mut body = column![title, iced::widget::Row::from_vec(chips).spacing(6).wrap()].spacing(4);
     if let Some(line) = first_line(&r.text) {
         body = body.push(text(line).size(12).style(dim));
     }
@@ -368,6 +387,7 @@ fn first_line(text: &str) -> Option<String> {
 fn results_view<'a>(
     r: &'a SearchResults,
     current: Option<(&'a str, Selected)>,
+    today: NaiveDate,
     parts: &mut Vec<Element<'a, Message>>,
 ) {
     let groups = group(&r.notes[..r.notes.len().min(LIMIT)]);
@@ -394,7 +414,7 @@ fn results_view<'a>(
     for (path, notes) in groups {
         parts.push(text(path).size(12).font(bold()).style(dim).into());
         for n in notes {
-            parts.push(note_row(n, &terms, is_current(n, current)));
+            parts.push(note_row(n, &terms, is_current(n, current), today));
         }
     }
     if r.notes.len() > LIMIT {
@@ -425,7 +445,12 @@ fn group(notes: &[Note]) -> Vec<(&str, Vec<&Note>)> {
     out
 }
 
-fn note_row<'a>(n: &'a Note, terms: &[String], current: bool) -> Element<'a, Message> {
+fn note_row<'a>(
+    n: &'a Note,
+    terms: &[String],
+    current: bool,
+    today: NaiveDate,
+) -> Element<'a, Message> {
     let r = &n.record;
     let mut title = row![].spacing(6).align_y(iced::Center);
     if r.is_intro() {
@@ -440,11 +465,13 @@ fn note_row<'a>(n: &'a Note, terms: &[String], current: bool) -> Element<'a, Mes
     if let Some(p) = &r.priority {
         title = title.push(chip(format!("#{p}"), Chip::Priority));
     }
-    title = title.push(text(r.title.as_str()).size(14));
-    if !r.tags.is_empty() {
-        title = title.push(chip(format!(":{}:", r.tags.join(":")), Chip::Tag));
+    title = title.push(text(r.title.as_str()).size(14).width(Fill));
+    // Tags and dates on their own line, as in the heading list (S24 R5).
+    let chips = crate::app::note_chips(n, today);
+    let mut body = column![title].spacing(4);
+    if !chips.is_empty() {
+        body = body.push(iced::widget::Row::from_vec(chips).spacing(6).wrap());
     }
-    let mut body = column![title].spacing(2);
     if let Some(line) = snippet(&r.text, terms) {
         body = body.push(text(line).size(12).style(dim));
     }
@@ -458,6 +485,50 @@ fn note_row<'a>(n: &'a Note, terms: &[String], current: bool) -> Element<'a, Mes
         .width(Fill)
         .style(style::row(current))
         .into()
+}
+
+/// How many earlier searches are offered.
+const EARLIER: usize = 5;
+
+/// The newest earlier searches.
+fn recent(history: &[String]) -> Vec<&str> {
+    history.iter().take(EARLIER).map(String::as_str).collect()
+}
+
+/// Earlier searches like `typed`: those starting with it first, then those
+/// containing it, in any letter case; not `typed` itself (S24 R7).
+fn matches<'h>(history: &'h [String], typed: &str) -> Vec<&'h str> {
+    let typed = typed.trim().to_lowercase();
+    let lower = |q: &String| q.to_lowercase();
+    let starts = history
+        .iter()
+        .filter(|q| lower(q) != typed && lower(q).starts_with(&typed));
+    let inside = history
+        .iter()
+        .filter(|q| !lower(q).starts_with(&typed) && lower(q).contains(&typed));
+    starts
+        .chain(inside)
+        .take(EARLIER)
+        .map(String::as_str)
+        .collect()
+}
+
+/// A list of earlier searches; a click runs one.
+fn earlier(lead: &'static str, list: Vec<&str>, parts: &mut Vec<Element<'_, Message>>) {
+    if list.is_empty() {
+        return;
+    }
+    parts.push(text(lead).size(12).font(bold()).style(dim).into());
+    for q in list {
+        parts.push(
+            button(text(q.to_string()).size(13))
+                .on_press(Message::RunSearch(q.to_string()))
+                .padding([2, 6])
+                .width(Fill)
+                .style(style::row(false))
+                .into(),
+        );
+    }
 }
 
 /// Width of a snippet, in characters.
@@ -489,6 +560,28 @@ fn snippet(text: &str, terms: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_searches_like_the_typing_come_first() {
+        // S24 R7.
+        let h: Vec<String> = [
+            "t.work budget",
+            "garden",
+            "Budget review",
+            "i.todo t.work",
+            "budget",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            matches(&h, "bud"),
+            ["Budget review", "budget", "t.work budget"]
+        );
+        assert_eq!(matches(&h, "budget"), ["Budget review", "t.work budget"]);
+        assert_eq!(matches(&h, "T.WORK"), ["t.work budget", "i.todo t.work"]);
+        assert_eq!(matches(&h, "zzz"), Vec::<&str>::new());
+        assert_eq!(recent(&h).len(), 5);
+    }
 
     #[test]
     fn intros_lead_their_file_group() {

@@ -110,6 +110,8 @@ pub struct App {
     state: State,
     /// Where `state` is saved; `None` in tests.
     state_path: Option<PathBuf>,
+    /// The `AppImage` this runs from, if it does (S24 R3).
+    appimage: Option<PathBuf>,
     /// A folder just opened: open its start file once the list arrives.
     choose_start: bool,
     /// The installed fonts, once read for the Settings panel.
@@ -151,9 +153,12 @@ pub struct App {
     agenda_shown: Option<Arc<Calendar>>,
     /// Where the agenda is: scope, the day it shows, the timeline open.
     agenda_place: agenda::Place,
-    /// The search screen's query.
+    /// The search field's text.
     search_input: String,
-    /// Results for `search_input`, once they arrive.
+    /// The query the results are for: what's typed, and still the search
+    /// run with Enter after the field is cleared (S24 R6).
+    search_query: String,
+    /// Results for `search_query`, once they arrive.
     search: Option<Arc<SearchResults>>,
     /// The search screen's "By meaning" switch.
     search_meaning: bool,
@@ -346,6 +351,13 @@ pub enum Message {
     Tick,
     /// A minute passed: the date may have changed (S22 R1).
     Clock,
+    /// Enter in the search field: remember the search, clear the field,
+    /// keep the results (S24 R6, R7).
+    SubmitSearch,
+    /// Run an earlier search (S24 R7).
+    RunSearch(String),
+    /// Put the shown search back in the field to change it (S24 R6).
+    EditQuery,
     /// Open or close the message log (`~`, Ctrl+Shift+M, the line's button).
     ToggleLog,
     /// Selecting and scrolling in the log (edits are ignored).
@@ -488,6 +500,7 @@ impl App {
             kill_ring: editor::KillRing::default(),
             state: State::default(),
             state_path: None,
+            appimage: None,
             choose_start: false,
             fonts: None,
             worker: None,
@@ -526,6 +539,7 @@ impl App {
             shot,
             agenda: None,
             agenda_shown: None,
+            search_query: search_input.clone(),
             search_input,
             search: None,
             search_meaning,
@@ -577,12 +591,65 @@ impl App {
         self
     }
 
-    /// The app telling about the crash report at `report`, written last
-    /// time (S24 R2).
+    /// Running from the `AppImage` at `appimage`: its applications-menu
+    /// entry is added the first time, and kept pointing at it (S24 R3).
     #[must_use]
-    pub fn with_crash_report(mut self, report: Option<&std::path::Path>) -> App {
-        if let Some(path) = report {
-            self.say(crate::crash::message(path));
+    pub fn with_desktop_entry(mut self, appimage: Option<PathBuf>) -> App {
+        self.appimage = appimage;
+        if self.state.desktop_entry != Some(false) {
+            self.set_desktop_entry(true, self.state.desktop_entry.is_none());
+        }
+        self
+    }
+
+    /// Settings kept in the app's state, not the config file (S24 R3, R7).
+    fn app_setting(&mut self, setting: &Setting) {
+        match setting {
+            Setting::DesktopEntry(on) => self.set_desktop_entry(*on, true),
+            Setting::ClearSearches => {
+                self.state.searches.clear();
+                self.save_app_state();
+                self.say("Forgot the earlier searches");
+            }
+            _ => {}
+        }
+    }
+
+    /// Adds or takes away the `AppImage`'s applications-menu entry; `tell`
+    /// says so in the message line.
+    fn set_desktop_entry(&mut self, on: bool, tell: bool) {
+        let (Some(image), Some(home)) = (self.appimage.clone(), config::data_home()) else {
+            return;
+        };
+        let result = if on {
+            crate::desktop::install(&home, &image).map(|_| ())
+        } else {
+            crate::desktop::remove(&home)
+        };
+        match result {
+            Ok(()) => {
+                if tell {
+                    self.say(if on {
+                        "Added Blossom to your applications menu, so its icon shows in the dock and task switcher (Settings → Appearance takes it away)"
+                    } else {
+                        "Took Blossom out of your applications menu"
+                    });
+                }
+                if self.state.desktop_entry != Some(on) {
+                    self.state.desktop_entry = Some(on);
+                    self.save_app_state();
+                }
+            }
+            Err(e) => self.say(format!("Couldn't change the applications menu entry: {e}")),
+        }
+    }
+
+    /// The app with `messages` from starting up in the message log: a
+    /// crash report from last time, folders moved (S24 R2, R4).
+    #[must_use]
+    pub fn with_messages(mut self, messages: &[String]) -> App {
+        for m in messages {
+            self.say(m.clone());
         }
         self
     }
@@ -684,6 +751,10 @@ impl App {
             }
             Setting::Reset(section) => {
                 self.reset_section(section);
+                return Task::none();
+            }
+            m @ (Setting::DesktopEntry(_) | Setting::ClearSearches) => {
+                self.app_setting(&m);
                 return Task::none();
             }
             m @ (Setting::Server(_)
@@ -872,6 +943,10 @@ impl App {
             panel,
             settings: &self.settings,
             installed: self.fonts.as_deref(),
+            desktop_entry: self
+                .appimage
+                .as_ref()
+                .map(|_| self.state.desktop_entry != Some(false)),
             folder: self
                 .root
                 .as_deref()
@@ -896,6 +971,7 @@ impl App {
                 downloaded,
                 status: self.meaning.as_ref(),
                 vault_open: self.root.is_some(),
+                searches: self.state.searches.len(),
             },
         }))
     }
@@ -1126,8 +1202,48 @@ impl App {
     /// The top bar's search field changed: show the search screen for it.
     fn search_typed(&mut self, input: String) {
         self.view = View::Search;
+        self.search_query = input.clone();
         self.search_input = input;
         self.send_search();
+    }
+
+    /// Enter, an earlier search, or changing the shown one (S24 R6, R7).
+    fn search_message(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::SubmitSearch => self.submit_search(),
+            Message::RunSearch(q) => {
+                self.search_typed(q);
+                self.submit_search();
+            }
+            Message::EditQuery => {
+                self.search_input = self.search_query.clone();
+                return iced::widget::operation::focus(search::INPUT);
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// Enter in the search field: the search is remembered and the field
+    /// cleared; the results and the header keep the query (S24 R6, R7).
+    fn submit_search(&mut self) {
+        self.view = View::Search;
+        if self.search_input.trim().is_empty() {
+            return;
+        }
+        if self.state.remember_search(&self.search_input) {
+            self.save_app_state();
+        }
+        self.search_input.clear();
+    }
+
+    /// Writes `state.toml`, if there is one.
+    fn save_app_state(&mut self) {
+        if let Some(path) = &self.state_path
+            && let Err(e) = self.state.save(path)
+        {
+            self.say(format!("Couldn't save the app's state: {e}"));
+        }
     }
 
     /// Opens a folder chosen in the app, and remembers it for next time.
@@ -1415,6 +1531,9 @@ impl App {
                 return iced::widget::operation::focus(search::INPUT);
             }
             Message::SearchInput(s) => self.search_typed(s),
+            m @ (Message::SubmitSearch | Message::RunSearch(_) | Message::EditQuery) => {
+                return self.search_message(m);
+            }
             Message::SearchMeaning(on) => {
                 self.search_meaning = on;
                 self.send_search();
@@ -1893,7 +2012,7 @@ impl App {
                 }
             }
             Event::Search(r) => {
-                if r.query == self.search_input.trim() && r.meaning == self.search_meaning {
+                if r.query == self.search_query.trim() && r.meaning == self.search_meaning {
                     // By meaning, early answers may be empty while it reads.
                     let first = self.search.is_none()
                         || (r.meaning
@@ -2036,7 +2155,7 @@ impl App {
     /// Ask the worker for results for the search field (and to keep them
     /// fresh); results for older input are ignored when they arrive.
     fn send_search(&mut self) {
-        let query = self.search_input.trim();
+        let query = self.search_query.trim();
         let meaning = self.search_meaning;
         if self
             .search
@@ -3757,6 +3876,15 @@ impl App {
             return None;
         }
         let Key::Named(named) = key else { return None };
+        // ↑ on an empty search screen brings back the last search to
+        // change it (S24 R6).
+        if *named == Named::ArrowUp
+            && self.search_query.trim().is_empty()
+            && let Some(last) = self.state.searches.first().cloned()
+        {
+            self.search_typed(last);
+            return Some(iced::widget::operation::move_cursor_to_end(search::INPUT));
+        }
         let step: isize = match named {
             Named::ArrowDown => 1,
             Named::ArrowUp => -1,
@@ -4081,7 +4209,12 @@ impl App {
             self.beside_sidebar(
                 row![
                     container(search::view(
-                        &self.search_input,
+                        &search::Pane {
+                            query: &self.search_query,
+                            typing: !self.search_input.trim().is_empty(),
+                            history: &self.state.searches,
+                            today: self.today,
+                        },
                         self.search_meaning,
                         self.meaning.as_ref(),
                         self.search.as_deref(),
@@ -4145,6 +4278,7 @@ impl App {
                     } else {
                         topbar::Active::None
                     },
+                    width: self.window_size.map_or(1200.0, |s| s.width),
                 }),
                 rule::horizontal(1),
                 main,
@@ -5351,9 +5485,47 @@ fn reader_chips<'a>(h: &Heading, doc: &Document, today: NaiveDate) -> Vec<Elemen
     out
 }
 
+/// A search result's tags, SCHEDULED, DEADLINE and first event, as the
+/// heading list shows them (S24 R5).
+pub(crate) fn note_chips<'a>(
+    n: &blossom_index::Note,
+    today: NaiveDate,
+) -> Vec<Element<'a, Message>> {
+    let mut out: Vec<Element<'a, Message>> = n
+        .record
+        .tags
+        .iter()
+        .map(|t| chip(t.clone(), Chip::Tag))
+        .collect();
+    out.extend(planning_chips(
+        n.record.done,
+        n.scheduled.as_ref(),
+        n.deadline.as_ref(),
+        today,
+    ));
+    if let Some(e) = n.events.first() {
+        out.push(chip(short_date(e, today), Chip::Date));
+    }
+    out
+}
+
 /// SCHEDULED and DEADLINE chips; red when past on an open item.
 fn date_chips<'a>(h: &Heading, doc: &Document, today: NaiveDate) -> Vec<Element<'a, Message>> {
-    let done = is_done(h, doc);
+    planning_chips(
+        is_done(h, doc),
+        h.planning.scheduled.as_ref(),
+        h.planning.deadline.as_ref(),
+        today,
+    )
+}
+
+/// The chips for `scheduled` and `deadline`.
+fn planning_chips<'a>(
+    done: bool,
+    scheduled: Option<&Timestamp>,
+    deadline: Option<&Timestamp>,
+    today: NaiveDate,
+) -> Vec<Element<'a, Message>> {
     let dated = |label: &str, ts: &Timestamp| {
         let late = !done && ts.date < today;
         chip(
@@ -5362,10 +5534,10 @@ fn date_chips<'a>(h: &Heading, doc: &Document, today: NaiveDate) -> Vec<Element<
         )
     };
     let mut out = Vec::new();
-    if let Some(s) = &h.planning.scheduled {
+    if let Some(s) = scheduled {
         out.push(dated("Scheduled", s));
     }
-    if let Some(d) = &h.planning.deadline {
+    if let Some(d) = deadline {
         out.push(dated("Due", d));
     }
     out
@@ -6285,6 +6457,48 @@ mod tests {
             };
             let _ = a.update(Message::EditorAction(Action::Edit(edit)));
         }
+    }
+
+    #[test]
+    fn enter_keeps_the_search_and_clears_the_field() {
+        // S24 R6, R7.
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.toml");
+        let mut a =
+            loaded("* one :garden:\nSCHEDULED: <2026-11-30 Mon>\n").with_state(Some(state.clone()));
+        let _ = a.update(Message::SearchInput("one".into()));
+        assert_eq!(
+            (a.search_input.as_str(), a.search_query.as_str()),
+            ("one", "one")
+        );
+        let _ = a.update(Message::SubmitSearch);
+        assert_eq!(
+            (a.search_input.as_str(), a.search_query.as_str()),
+            ("", "one")
+        );
+        assert_eq!(a.view, View::Search);
+        assert_eq!(State::load(&state).searches, ["one"]);
+        let _ = a.view();
+        // A click on the header puts it back to change it.
+        let _ = a.update(Message::EditQuery);
+        assert_eq!(a.search_input, "one");
+        // Emptied, ↑ brings back the last search.
+        let _ = a.update(Message::SearchInput(String::new()));
+        let _ = a.view();
+        let _ = a.update(key(keyboard::key::Named::ArrowUp));
+        assert_eq!(
+            (a.search_input.as_str(), a.search_query.as_str()),
+            ("one", "one")
+        );
+        // An earlier search runs as if typed and entered.
+        let _ = a.update(Message::RunSearch("t.garden".into()));
+        assert_eq!(
+            (a.search_input.as_str(), a.search_query.as_str()),
+            ("", "t.garden")
+        );
+        assert_eq!(a.state.searches, ["t.garden", "one"]);
+        let _ = a.update(Message::Setting(Setting::ClearSearches));
+        assert_eq!(State::load(&state).searches, Vec::<String>::new());
     }
 
     #[test]

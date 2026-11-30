@@ -40,7 +40,7 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S21](21-heading-list-sort-filter.md) | Heading list: sort, filter, Note and Journal labels | Agreed | inbox 2026-11-30 |
 | [S22](22-agenda-look-and-scrolling.md) | Agenda: today, working hours, current week, scrolling | Agreed | inbox 2026-11-30 |
 | [S23](23-code-blocks.md) | Code blocks with syntax colours | Agreed | inbox 2026-11-30 |
-| [S24](24-fixes-2026-11-30.md) | Fixes: tag crash, AppImage icon, same folders on macOS, search, settings, top bar | Agreed | inbox 2026-11-30 |
+| [S24](24-fixes-2026-11-30.md) | Fixes: tag crash, AppImage icon, same folders on macOS, search, settings, top bar | Done | inbox 2026-11-30 |
 
 ## Suggested order for the drafts
 2026-11-30: S24 R1–R2 (crash) and S22 R1 (wrong date) first, as bugs; then the rest of S24 and S22 (small, visible); S21; S23; S20 last, in stages (email, then documents with summaries, then OCR), since it is the biggest and needs new dependencies.
