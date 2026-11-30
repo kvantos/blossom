@@ -9,10 +9,12 @@ publish.workspace = true
 
 [dependencies]
 blossom-core.workspace = true
+blossom-import.workspace = true
 chrono.workspace = true
 directories.workspace = true
 notify.workspace = true
 serde.workspace = true
+sha2.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 trash.workspace = true

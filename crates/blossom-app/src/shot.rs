@@ -73,6 +73,9 @@ pub struct Plan {
     pub heading_sort: Option<String>,
     /// See `heading_sort`.
     pub heading_filter: Option<String>,
+    /// `BLOSSOM_SCREENSHOT_DROP`: a dropped file's name, to show the
+    /// "Attach or Import" banner (S20 R8).
+    pub dropped: Option<String>,
 }
 
 /// `BLOSSOM_THEME`'s value: `light`, `dark`, `solarized-dark`, `gray-light`…
@@ -138,6 +141,7 @@ impl Plan {
             menu: std::env::var("BLOSSOM_SCREENSHOT_MENU").ok(),
             heading_sort: std::env::var("BLOSSOM_SCREENSHOT_SORT").ok(),
             heading_filter: std::env::var("BLOSSOM_SCREENSHOT_FILTER").ok(),
+            dropped: std::env::var("BLOSSOM_SCREENSHOT_DROP").ok(),
         })
     }
 }

@@ -1,0 +1,15 @@
+[package]
+name = "blossom-import"
+description = "Reads emails and documents into Org entries for Blossom (no file I/O)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono = { workspace = true, features = ["clock"] }
+mail-parser.workspace = true
+
+[lints]
+workspace = true

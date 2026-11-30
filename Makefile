@@ -97,7 +97,7 @@ check:
 # that needs nightly. Our crates have no unsafe code and every check is an
 # assert, so the sanitizer would mostly watch dependencies.
 FUZZ         ?= roundtrip
-FUZZ_TARGETS := roundtrip splice document
+FUZZ_TARGETS := roundtrip splice document import
 SECS         ?= 60
 FUZZ_TRIPLE  := $(shell rustc -vV | sed -n 's/^host: //p')
 FUZZ_TARGET_DIR := fuzz/target

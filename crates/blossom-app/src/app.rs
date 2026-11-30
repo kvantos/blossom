@@ -131,6 +131,8 @@ pub struct App {
     arranging: crate::headings::Arranging,
     /// The code block language box's list (S23 R2).
     code_languages: iced::widget::combo_box::State<String>,
+    /// Files dropped or picked for import (S20 R8).
+    imports: Imports,
     file: Option<OpenFile>,
     /// Disk state of files with unsaved or conflicting edits, and of the open file.
     disk: HashMap<String, DiskState>,
@@ -386,6 +388,14 @@ pub enum Message {
     CopyText(String),
     /// Put the editor's lines in a code block for this language (S23 R2).
     CodeBlock(String),
+    /// Import… : pick files to import as notes (S20 R8).
+    ImportPick,
+    /// Files to import, one after the other.
+    Import(Vec<PathBuf>),
+    /// The dropped files: attach them (`true`) or import them (`false`).
+    DropChoose(bool),
+    /// Neither: forget the dropped files.
+    DropCancel,
     /// Show every file in the sidebar (`true`) or only what fits.
     ExpandFiles(bool),
     /// The log panel's top edge was pressed: resizing starts.
@@ -529,6 +539,7 @@ impl App {
             collapsed_folders: HashSet::new(),
             arranging: crate::headings::Arranging::default(),
             code_languages: crate::format::languages(),
+            imports: Imports::default(),
             file: None,
             disk: HashMap::new(),
             log: Log::default(),
@@ -584,12 +595,7 @@ impl App {
         if !problems.is_empty() {
             app.say(config_problem(&problems.join("; ")));
         }
-        // The screenshot hook with no folder to open: the welcome screen.
-        let welcome_shot = if app.shot.is_some() && app.pending.is_none() {
-            capture()
-        } else {
-            Task::none()
-        };
+        let welcome_shot = app.welcome_shot();
         if forced.is_some() {
             return (app, welcome_shot);
         }
@@ -597,6 +603,15 @@ impl App {
             app,
             Task::batch([iced::system::theme().map(Message::Mode), welcome_shot]),
         )
+    }
+
+    /// The screenshot hook with no folder to open: the welcome screen.
+    fn welcome_shot(&self) -> Task<Message> {
+        if self.shot.is_some() && self.pending.is_none() {
+            capture()
+        } else {
+            Task::none()
+        }
     }
 
     /// The app playing walkthrough `script` once its folder's files are
@@ -1703,19 +1718,11 @@ impl App {
             Message::PasteText(Some(t)) => {
                 self.editor_action(Action::Edit(Edit::Paste(Arc::new(t))));
             }
-            Message::Dropped(source) => {
-                match self.file.as_ref().filter(|f| f.doc.is_some() && !f.missing) {
-                    Some(f) => {
-                        if let Some(w) = &self.worker {
-                            w.send(Request::AttachFile {
-                                file: f.path.clone(),
-                                source,
-                            });
-                        }
-                    }
-                    None => self.say("Open a file to attach to first"),
-                }
-            }
+            m @ (Message::Dropped(_)
+            | Message::DropChoose(_)
+            | Message::DropCancel
+            | Message::ImportPick
+            | Message::Import(_)) => return self.import_message(m),
             Message::NewDiagram => {
                 if let Some(f) = self.file.as_ref().filter(|f| f.doc.is_some() && !f.missing) {
                     self.diagram = Some(DiagramEditor::new(
@@ -2022,17 +2029,16 @@ impl App {
             | Event::Log(..)
             | Event::Targets(_)
             | Event::Done(_)
-            | Event::Restored(_) => {
+            | Event::Restored(_)
+            | Event::Prepared { .. }
+            | Event::AlreadyImported { .. } => {
                 return self.on_op_event(event);
             }
             Event::Image { .. }
             | Event::Attached { .. }
             | Event::Diagram { .. }
             | Event::DiagramSaved { .. } => return self.on_file_event(event),
-            Event::Error(e) => {
-                self.awaiting = Awaiting::Nothing;
-                self.say(e);
-            }
+            Event::Error(e) => self.on_error(e),
             Event::Stopped(why) => return self.on_worker_stopped(&why),
         }
         Task::none()
@@ -2099,7 +2105,10 @@ impl App {
             Event::Done(out) => {
                 if self.awaiting == Awaiting::Capture {
                     self.awaiting = Awaiting::Nothing;
-                    self.capture = None;
+                    // The next file waiting to be imported (S20 R8).
+                    if self.capture.take().is_some_and(|c| c.import.is_some()) {
+                        self.next_import();
+                    }
                 }
                 if self.awaiting == Awaiting::NewFile {
                     self.awaiting = Awaiting::Nothing;
@@ -2115,6 +2124,27 @@ impl App {
                 self.refresh_log();
             }
             Event::Restored(msg) => self.done(msg),
+            Event::Prepared { file, prepared } => {
+                let now = chrono::Local::now().naive_local();
+                self.capture = Some(CaptureEditor::imported(
+                    &self.template.templates,
+                    now,
+                    &file,
+                    &prepared.entry,
+                    prepared.written.clone(),
+                ));
+                self.awaiting = Awaiting::Nothing;
+                return iced::widget::operation::focus(capture_editor::EDITOR);
+            }
+            Event::AlreadyImported {
+                name,
+                path,
+                heading,
+            } => {
+                self.say(format!("{name} was imported before; here is its note"));
+                self.open_at(path, Selected::Heading(heading));
+                self.next_import();
+            }
             _ => {}
         }
         Task::none()
@@ -3234,8 +3264,82 @@ impl App {
             c.discard_warned = true;
             return;
         }
-        self.capture = None;
+        // A discarded import takes its copied files with it (S20 R8).
+        if let Some(written) = self.capture.take().and_then(|c| c.import) {
+            self.send(Request::DiscardImport(written));
+            self.next_import();
+        }
         self.awaiting = Awaiting::Nothing;
+    }
+
+    /// Dropped files, the Import… picker and the import queue (S20 R8).
+    fn import_message(&mut self, message: Message) -> Task<Message> {
+        match message {
+            // A file is open: ask whether to attach or import; else import.
+            Message::Dropped(source) => {
+                if self
+                    .file
+                    .as_ref()
+                    .is_some_and(|f| f.doc.is_some() && !f.missing)
+                {
+                    self.imports.dropped.push(source);
+                } else {
+                    return self.import_message(Message::Import(vec![source]));
+                }
+            }
+            Message::DropChoose(true) => {
+                let files = std::mem::take(&mut self.imports.dropped);
+                if let Some(f) = self.file.as_ref().filter(|f| f.doc.is_some() && !f.missing) {
+                    let file = f.path.clone();
+                    for source in files {
+                        self.send(Request::AttachFile {
+                            file: file.clone(),
+                            source,
+                        });
+                    }
+                }
+            }
+            Message::DropChoose(false) => {
+                let files = std::mem::take(&mut self.imports.dropped);
+                return self.import_message(Message::Import(files));
+            }
+            Message::DropCancel => self.imports.dropped.clear(),
+            Message::ImportPick => return pick_imports(),
+            Message::Import(files) => {
+                if self.root.is_none() {
+                    self.say("Open a notes folder to import into first");
+                    return Task::none();
+                }
+                let idle = self.imports.queue.is_empty()
+                    && self.capture.as_ref().is_none_or(|c| c.import.is_none());
+                self.imports.queue.extend(files);
+                if idle {
+                    self.next_import();
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// A worker error: said, and the operation waited for is over.
+    fn on_error(&mut self, e: String) {
+        self.awaiting = Awaiting::Nothing;
+        self.say(e);
+        // A file that couldn't be imported doesn't hold up the rest.
+        self.next_import();
+    }
+
+    /// Starts the next waiting import, when capture is free.
+    fn next_import(&mut self) {
+        if self.capture.is_some() {
+            return;
+        }
+        let Some(source) = self.imports.queue.pop_front() else {
+            return;
+        };
+        let file = self.config.inbox();
+        self.send(Request::PrepareImport { file, source });
     }
 
     fn save_capture(&mut self) {
@@ -3248,9 +3352,15 @@ impl App {
             self.say("Nothing to capture");
             return;
         }
+        // An import goes to the bottom of its file (S20 R8).
+        let target = if p.import.is_some() {
+            blossom_core::capture::Target::Bottom
+        } else {
+            t.target.clone()
+        };
         let op = Op::Capture {
             file: p.file.clone(),
-            target: t.target.clone(),
+            target,
             entry,
         };
         self.awaiting = Awaiting::Capture;
@@ -4115,6 +4225,7 @@ impl App {
             AppKey::Edit => {}
             AppKey::OpenFolder => return self.update(Message::PickFolder),
             AppKey::Capture => return self.open_capture(),
+            AppKey::Import => return self.update(Message::ImportPick),
             AppKey::Settings => return self.on_setting(Setting::Open),
             AppKey::Sidebar => self.sidebar = !self.sidebar,
             AppKey::Quit => return self.close(),
@@ -4167,6 +4278,9 @@ impl App {
         }
         if plan.agenda_menu {
             self.agenda_place.menu = true;
+        }
+        if let Some(name) = &plan.dropped {
+            self.imports.dropped.push(PathBuf::from(name));
         }
         // S21: the heading list sorted or filtered (file order unless
         // asked, as the order is remembered between runs).
@@ -4698,9 +4812,69 @@ impl App {
             rule::horizontal(1),
             iced::widget::responsive(move |size| self.file_list(size.height)),
             rule::horizontal(1),
-            newfile::view(self.new_file.as_ref(), &self.files),
+            if self.new_file.is_some() {
+                newfile::view(self.new_file.as_ref(), &self.files)
+            } else {
+                row![
+                    newfile::view(None, &self.files),
+                    with_hint(
+                        button(text("Import…").size(13))
+                            .on_press(Message::ImportPick)
+                            .padding([6, 12])
+                            .style(button::text),
+                        format!(
+                            "Import emails (.eml) and documents as notes ({})",
+                            keys::AppKey::Import.hint()
+                        ),
+                    ),
+                ]
+                .into()
+            },
         ]
         .into()
+    }
+
+    /// Asks what to do with files dropped on the window (S20 R8).
+    fn drop_banner(&self) -> Option<Element<'_, Message>> {
+        let n = self.imports.dropped.len();
+        if n == 0 {
+            return None;
+        }
+        let what = match self.imports.dropped.as_slice() {
+            [one] => one
+                .file_name()
+                .map_or_else(|| "this file".into(), |n| n.to_string_lossy().into_owned()),
+            _ => format!("these {n} files"),
+        };
+        Some(
+            container(
+                row![
+                    text(format!("What should happen with {what}?"))
+                        .size(13)
+                        .width(Fill),
+                    with_hint(
+                        button(text("Attach to this note").size(13))
+                            .on_press(Message::DropChoose(true))
+                            .style(crate::style::outline),
+                        "Copy it in and link it here",
+                    ),
+                    with_hint(
+                        button(text("Import as a note").size(13))
+                            .on_press(Message::DropChoose(false)),
+                        "A new note in the inbox with its details and a link to it",
+                    ),
+                    button(text("Cancel").size(13))
+                        .on_press(Message::DropCancel)
+                        .style(button::text),
+                ]
+                .spacing(8)
+                .align_y(iced::Center),
+            )
+            .padding(10)
+            .width(Fill)
+            .style(style::banner)
+            .into(),
+        )
     }
 
     /// The sidebar's order for the open folder.
@@ -5033,6 +5207,9 @@ impl App {
             return placeholder("");
         };
         let mut parts: Vec<Element<'_, Message>> = Vec::new();
+        if let Some(banner) = self.drop_banner() {
+            parts.push(banner);
+        }
         if let Some(banner) = self.conflict_banner(f) {
             parts.push(banner);
         }
@@ -5466,6 +5643,36 @@ fn script_screenshot(name: String) -> Task<Message> {
 }
 
 /// Asks for a folder of notes with the system's folder picker.
+/// Files waiting to be imported (S20 R8).
+#[derive(Debug, Default)]
+struct Imports {
+    /// Picked or dropped for import, one capture at a time.
+    queue: std::collections::VecDeque<PathBuf>,
+    /// Dropped, waiting for "Attach" or "Import".
+    dropped: Vec<PathBuf>,
+}
+
+/// The Import… file picker (S20 R8).
+fn pick_imports() -> Task<Message> {
+    Task::perform(
+        async {
+            rfd::AsyncFileDialog::new()
+                .set_title("Import emails and documents as notes")
+                .add_filter(
+                    "Emails and documents",
+                    &["eml", "pdf", "docx", "odt", "doc", "rtf"],
+                )
+                .add_filter("Any file", &["*"])
+                .pick_files()
+                .await
+                .map_or_else(Vec::new, |files| {
+                    files.iter().map(|h| h.path().to_path_buf()).collect()
+                })
+        },
+        Message::Import,
+    )
+}
+
 fn pick_folder() -> Task<Message> {
     Task::perform(
         async {
@@ -6786,13 +6993,22 @@ mod tests {
         let select = |a: &mut App, from: usize, to: usize| {
             let ed = a.file.as_mut().unwrap().editor.as_mut().unwrap();
             ed.content.move_to(text_editor::Cursor {
-                position: text_editor::Position { line: to, column: 5 },
-                selection: Some(text_editor::Position { line: from, column: 0 }),
+                position: text_editor::Position {
+                    line: to,
+                    column: 5,
+                },
+                selection: Some(text_editor::Position {
+                    line: from,
+                    column: 0,
+                }),
             });
         };
         select(&mut a, 1, 2);
         let _ = a.update(Message::CodeBlock("python".into()));
-        assert_eq!(text_of(&a), "* one\n#+begin_src python\nx = 1\ny = 2\n#+end_src\n");
+        assert_eq!(
+            text_of(&a),
+            "* one\n#+begin_src python\nx = 1\ny = 2\n#+end_src\n"
+        );
         assert_eq!(State::load(&state).code_language.as_deref(), Some("python"));
         let _ = a.view();
         // The Code button over the block takes it away, and again puts it
@@ -6802,8 +7018,73 @@ mod tests {
         assert_eq!(text_of(&a), "* one\nx = 1\ny = 2\n");
         select(&mut a, 1, 2);
         let _ = a.update(Message::Format(crate::format::Format::Code));
-        assert_eq!(text_of(&a), "* one\n#+begin_src python\nx = 1\ny = 2\n#+end_src\n");
+        assert_eq!(
+            text_of(&a),
+            "* one\n#+begin_src python\nx = 1\ny = 2\n#+end_src\n"
+        );
         let _ = a.update(Message::CopyText("x = 1".into()));
+    }
+
+    #[test]
+    fn a_dropped_file_is_imported_through_capture() {
+        // S20 R8: drop, choose Import, edit the entry; discarding removes
+        // the copied file, saving files it at the bottom of the inbox.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let _ = sent.take();
+        let _ = a.update(Message::Dropped(PathBuf::from("/in/a.eml")));
+        let _ = a.update(Message::Dropped(PathBuf::from("/in/b.pdf")));
+        assert_eq!(a.imports.dropped.len(), 2);
+        let _ = a.view();
+        let _ = a.update(Message::DropChoose(false));
+        assert_eq!(a.imports.dropped, Vec::<PathBuf>::new());
+        let asked: Vec<PathBuf> = sent
+            .take()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::PrepareImport { file, source } if file == "inbox.org" => Some(source),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, [PathBuf::from("/in/a.eml")], "one at a time");
+        let prepared = |name: &str| {
+            Message::Worker(Event::Prepared {
+                file: "inbox.org".into(),
+                prepared: Arc::new(blossom_vault::Prepared {
+                    entry: format!("* {name}\n"),
+                    title: name.into(),
+                    kind: blossom_vault::ImportKind::Email,
+                    written: vec![format!("attachments/inbox/{name}")],
+                }),
+            })
+        };
+        let _ = a.update(prepared("a"));
+        assert!(a.capture.as_ref().is_some_and(|c| c.import.is_some()));
+        let _ = a.view();
+        // Discard removes the copy and starts the next.
+        let _ = a.update(Message::CaptureCancel);
+        assert!(a.capture.is_none());
+        let reqs = sent.take();
+        assert!(
+            reqs.iter()
+                .any(|r| matches!(r, Request::DiscardImport(w) if w == &["attachments/inbox/a"]))
+        );
+        assert!(reqs.iter().any(|r| matches!(r, Request::PrepareImport { source, .. } if source == Path::new("/in/b.pdf"))));
+        // Saving files it at the bottom of the inbox.
+        let _ = a.update(prepared("b"));
+        let _ = a.update(Message::CaptureSave);
+        assert!(sent.take().iter().any(|r| matches!(
+            r,
+            Request::Run(Op::Capture { file, target: blossom_core::capture::Target::Bottom, entry })
+                if file == "inbox.org" && entry == "* b\n"
+        )));
+        // Already imported: its note opens instead.
+        let _ = a.update(Message::Worker(Event::AlreadyImported {
+            name: "c.eml".into(),
+            path: "a.org".into(),
+            heading: 0,
+        }));
     }
 
     #[test]

@@ -6,6 +6,7 @@ members = [
     "crates/blossom-vault",
     "crates/blossom-index",
     "crates/blossom-semantic",
+    "crates/blossom-import",
     "crates/blsm",
     "crates/blossom-app",
 ]
@@ -23,6 +24,7 @@ blossom-core = { path = "crates/blossom-core" }
 blossom-vault = { path = "crates/blossom-vault" }
 blossom-index = { path = "crates/blossom-index" }
 blossom-semantic = { path = "crates/blossom-semantic" }
+blossom-import = { path = "crates/blossom-import" }
 candle-core = "0.11.1"
 candle-nn = "0.11.1"
 candle-transformers = "0.11.1"
@@ -32,6 +34,7 @@ ureq = { version = "3.5.2", features = ["json"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4.6", features = ["derive"] }
+mail-parser = { version = "1.0.3", features = ["full_encoding"] }
 directories = "6"
 fontdb = "0.23"
 iced = { version = "0.14", features = ["advanced", "canvas", "highlighter", "image", "svg"] }

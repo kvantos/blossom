@@ -14,6 +14,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 orgize = { path = "../crates/orgize" }
 blossom-core = { path = "../crates/blossom-core" }
+blossom-import = { path = "../crates/blossom-import" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 # Detach from the parent workspace.
@@ -37,6 +38,13 @@ bench = false
 [[bin]]
 name = "document"
 path = "fuzz_targets/document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import"
+path = "fuzz_targets/import.rs"
 test = false
 doc = false
 bench = false

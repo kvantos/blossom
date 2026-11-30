@@ -1,6 +1,6 @@
 # S20 Import files and emails
 
-Status: **Agreed** (user, 2026-11-30). Builds on [S07](07-capture-refile-archive.md) (capture), [S08](08-images-diagrams.md) (attachments) and [S09](09-search.md)/[S16](16-search-results-and-models.md) (models, search).
+Status: **In progress** (user, 2026-11-30). Stage 1 (emails) built 2026-11-30; stage 2 (documents, summaries, tags) and stage 3 (OCR) to come. Builds on [S07](07-capture-refile-archive.md) (capture), [S08](08-images-diagrams.md) (attachments) and [S09](09-search.md)/[S16](16-search-results-and-models.md) (models, search).
 
 ## Goal
 Bring an email, PDF or office document into your notes. The original is kept in the vault. The note says what the file is about (a summary and tags) and links to it. Search finds words inside the file even when the note doesn't contain them.
@@ -58,16 +58,24 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 ```
 
 ## Tasks
-- [ ] Agree the open questions; the user approves new dependencies (`mail-parser`, `lopdf`, `ocrs`/`rten`, maybe `html5ever`).
-- [ ] `blossom-import` crate: email reader + HTML→Org, fixtures from real Outlook `.eml` exports (with permission, scrubbed) → R1, R16
+- [x] Agree the open questions; the user approves new dependencies (`mail-parser`, `lopdf`, `ocrs`/`rten`, maybe `html5ever`). *(`html5ever` wasn't needed: a forgiving tag scanner does.)*
+- [x] `blossom-import` crate: email reader (`mail-parser` 1.0 with `full_encoding`) + HTML→Org (`html.rs`); tests on an Outlook-shaped fixture. *Still wanted: a few real Outlook exports from the user, scrubbed, as fixtures.* → R1, R16
 - [ ] DOCX/ODT/PDF text and title; pandoc for `.doc`/`.rtf` → R2, R3, R12, R14
-- [ ] Import operation in `ops`: copy, hash, de-dupe, heading, attachments; `blsm import` → R4, R9
+- [x] Import operation (`blossom_vault::import`: `prepare_import`, `find_import`, `discard_import`): copy named after the title, SHA-256, de-dupe, entry, an email's attachments beside it; `blsm import FILE… [-f FILE]` (no `-t`/`--no-summary` yet: they come with R10 and R15) → R4, R9
 - [ ] Capture template placeholders and the built-in Import template → R10
-- [ ] App: drop dialog, Import…, background summary in the capture editor → R8, R11
+- [x] App: the drop banner (Attach to this note / Import as a note / Cancel; with no note open a drop imports), **Import…** in the sidebar and Ctrl+Shift+I / ⌘I, one capture per file in turn, Discard removes the copies, an already-imported file opens its note (test `a_dropped_file_is_imported_through_capture`) → R8
+- [ ] Background summary in the capture editor → R11
 - [ ] Summary model: download, load, prompt, tags; Server and Off; Settings → Import → R5, R6, R15
 - [ ] Attachment text in the index (words and meaning) → R7
 - [ ] OCR: built-in and tesseract; images from scanned PDFs → R13
-- [ ] Limits, fuzz targets, README section → R16
+- [x] Limit 100 MB per file (app and `blsm`); fuzz target `import` (email reader, HTML→Org, plain text: no panics, never a heading; 855,790 runs, none failed) → R16
+- [ ] Page and OCR time limits, DOCX fuzzing, README section → R16
+
+## As built (stage 1, 2026-11-30)
+- The import goes to the inbox (config `inbox`), at the bottom; the capture editor shows *"Imported, goes to the bottom of inbox.org"* and doesn't offer other files or templates, as the copies sit in that file's attachments folder and its links are relative to it.
+- The key is Ctrl+Shift+I on Linux (plain Ctrl keys belong to the editor, as for the other app keys) and ⌘I on macOS.
+- Email bodies: the HTML part when there is one, else the text part. Pictures referenced from the body (`cid:` logos, signatures) aren't kept as attachments; a forwarded email is kept as `<subject>.eml`.
+- Documents and other files are copied and get a heading with their file name and the source properties; their summaries and tags are stage 2.
 
 ## Decisions
 - 2026-11-30 (user): copy, don't move; new tags allowed; emails get a summary too; default summary model small and English-only, with bigger and multilingual options; OCR is `ocrs` for English, and Tesseract (installed by the user, found on PATH) for every other language; `.doc` through optional pandoc.

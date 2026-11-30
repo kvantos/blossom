@@ -1,0 +1,220 @@
+//! Reading emails and documents into Org entries for Blossom (S20). Like
+//! `blossom-core`, this crate does no file I/O: it takes bytes and gives
+//! text; `blossom-vault` stores the original and files the entry.
+
+pub mod email;
+pub mod html;
+
+use std::fmt::Write as _;
+
+use chrono::NaiveDateTime;
+
+/// A file inside another (an email's attachment).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    /// Its file name, as the sender gave it.
+    pub name: String,
+    /// Its bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// What kind of file is being imported, from its name and first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An email (`.eml`).
+    Email,
+    /// A PDF.
+    Pdf,
+    /// A Word, `OpenDocument` or RTF document.
+    Document,
+    /// Anything else: imported with its link and name only.
+    Other,
+}
+
+impl Kind {
+    /// The kind of the file `name` starting with `bytes`.
+    #[must_use]
+    pub fn of(name: &str, bytes: &[u8]) -> Kind {
+        let ext = name
+            .rsplit_once('.')
+            .map_or_else(String::new, |(_, e)| e.to_ascii_lowercase());
+        match ext.as_str() {
+            "eml" => Kind::Email,
+            "pdf" => Kind::Pdf,
+            "docx" | "odt" | "doc" | "rtf" => Kind::Document,
+            _ if bytes.starts_with(b"%PDF-") => Kind::Pdf,
+            _ => Kind::Other,
+        }
+    }
+}
+
+/// A heading's title as a file name stem: letters and digits (any
+/// script), the rest as single dashes, lower case, at most 60 characters.
+/// `Re: Q3 contract renewal` is `re-q3-contract-renewal`.
+#[must_use]
+pub fn file_stem(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.chars().count() >= 60 {
+            break;
+        }
+    }
+    let out = out.trim_end_matches('-');
+    if out.is_empty() {
+        "imported".to_string()
+    } else {
+        out.to_string()
+    }
+}
+
+/// An inactive Org timestamp, `[2026-11-30 Mon 10:15]`.
+#[must_use]
+pub fn stamp(t: NaiveDateTime) -> String {
+    t.format("[%Y-%m-%d %a %H:%M]").to_string()
+}
+
+/// What every imported heading records (S20 R4).
+#[derive(Clone, Debug)]
+pub struct Source {
+    /// The link to the stored original, relative to the org file.
+    pub link: String,
+    /// The original's SHA-256, hex.
+    pub sha256: String,
+    /// When it was imported.
+    pub imported: NaiveDateTime,
+}
+
+/// The Org entry for `email` (S20 R1, R4): the subject as the heading,
+/// who and when in its properties, the body, then links to its
+/// attachments (`(name, link)`).
+#[must_use]
+pub fn email_entry(
+    email: &email::Email,
+    source: &Source,
+    attachments: &[(String, String)],
+) -> String {
+    let mut props: Vec<(&str, String)> = Vec::new();
+    if !email.from.is_empty() {
+        props.push(("FROM", email.from.clone()));
+    }
+    if !email.to.is_empty() {
+        props.push(("TO", email.to.clone()));
+    }
+    if let Some(d) = email.date {
+        props.push(("DATE", stamp(d)));
+    }
+    if let Some(id) = &email.message_id {
+        props.push(("MESSAGE_ID", format!("<{id}>")));
+    }
+    let mut out = heading(&email.subject, &props, source);
+    if !email.body.is_empty() {
+        out.push_str(&email.body);
+        out.push('\n');
+    }
+    if !attachments.is_empty() {
+        if !email.body.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("Attachments:\n");
+        for (name, link) in attachments {
+            let _ = writeln!(out, "- [[file:{link}][{}]]", name.replace(['[', ']'], ""));
+        }
+    }
+    out
+}
+
+/// The entry for a file that isn't an email (S20 R2, R4): its title and
+/// where it is. The summary and tags come later (stage 2 of S20).
+#[must_use]
+pub fn file_entry(title: &str, source: &Source) -> String {
+    heading(title, &[], source)
+}
+
+/// `* title` with a property drawer: `props`, then the source's.
+fn heading(title: &str, props: &[(&str, String)], source: &Source) -> String {
+    let title = title.replace(['\n', '\r'], " ");
+    let mut out = format!("* {}\n:PROPERTIES:\n", title.trim());
+    let all = props.iter().map(|(k, v)| (*k, v.clone())).chain([
+        ("SOURCE", format!("[[file:{}]]", source.link)),
+        ("SHA256", source.sha256.clone()),
+        ("IMPORTED", stamp(source.imported)),
+    ]);
+    for (k, v) in all {
+        let _ = writeln!(out, ":{k}: {}", v.replace(['\n', '\r'], " "));
+    }
+    out.push_str(":END:\n");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(h: u32, m: u32) -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 30)
+            .unwrap()
+            .and_hms_opt(h, m, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn kinds_and_names() {
+        assert_eq!(Kind::of("Re: hello.EML", b""), Kind::Email);
+        assert_eq!(Kind::of("scan0001", b"%PDF-1.7"), Kind::Pdf);
+        assert_eq!(Kind::of("a.docx", b"PK"), Kind::Document);
+        assert_eq!(Kind::of("photo.jpg", b""), Kind::Other);
+        assert_eq!(
+            file_stem("Re: Q3 contract renewal"),
+            "re-q3-contract-renewal"
+        );
+        assert_eq!(
+            file_stem("Счёт №114 — ООО «Ромашка»"),
+            "счёт-114-ооо-ромашка"
+        );
+        assert_eq!(file_stem("!!!"), "imported");
+        assert_eq!(file_stem(&"a".repeat(100)).len(), 60);
+        assert_eq!(stamp(at(10, 15)), "[2026-11-30 Mon 10:15]");
+    }
+
+    #[test]
+    fn an_email_entry() {
+        // S20 R1, R4.
+        let e = email::Email {
+            subject: "Re: Q3 contract renewal".into(),
+            from: "Anna <anna@example.com>".into(),
+            to: "Sergio <s@example.com>".into(),
+            date: Some(at(14, 2)),
+            message_id: Some("CA+abc@x".into()),
+            body: "Hi,\n\nsee attached.".into(),
+            attachments: Vec::new(),
+        };
+        let source = Source {
+            link: "attachments/inbox/re-q3-contract-renewal.eml".into(),
+            sha256: "9f2c".into(),
+            imported: at(10, 15),
+        };
+        let entry = email_entry(
+            &e,
+            &source,
+            &[(
+                "contract [v2].pdf".into(),
+                "attachments/inbox/contract-v2.pdf".into(),
+            )],
+        );
+        assert_eq!(
+            entry,
+            "* Re: Q3 contract renewal\n:PROPERTIES:\n\
+             :FROM: Anna <anna@example.com>\n:TO: Sergio <s@example.com>\n\
+             :DATE: [2026-11-30 Mon 14:02]\n:MESSAGE_ID: <CA+abc@x>\n\
+             :SOURCE: [[file:attachments/inbox/re-q3-contract-renewal.eml]]\n\
+             :SHA256: 9f2c\n:IMPORTED: [2026-11-30 Mon 10:15]\n:END:\n\
+             Hi,\n\nsee attached.\n\nAttachments:\n\
+             - [[file:attachments/inbox/contract-v2.pdf][contract v2.pdf]]\n"
+        );
+    }
+}

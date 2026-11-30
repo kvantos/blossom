@@ -52,6 +52,10 @@ pub struct CaptureEditor {
     pub discard_warned: bool,
     /// The metadata panel's fields for the entry's heading (S14 R5).
     pub inputs: crate::meta::Inputs,
+    /// An imported file's entry (S20 R8): the files stored for it, removed
+    /// again when it's discarded. It goes to the bottom of `file`, whose
+    /// attachments folder holds them, so the file can't be changed.
+    pub import: Option<Vec<String>>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     last_typing: Option<Instant>,
@@ -77,6 +81,7 @@ impl CaptureEditor {
             now,
             discard_warned: false,
             inputs: crate::meta::Inputs::default(),
+            import: None,
             undo: Vec::new(),
             redo: Vec::new(),
             last_typing: None,
@@ -194,6 +199,25 @@ impl CaptureEditor {
     pub fn entry(&self) -> String {
         self.content.text()
     }
+
+    /// Capture opened on an imported file's `entry` for `file` (S20 R8);
+    /// `written` are the files stored for it.
+    #[must_use]
+    pub fn imported(
+        templates: &[Template],
+        now: NaiveDateTime,
+        file: &str,
+        entry: &str,
+        written: Vec<String>,
+    ) -> CaptureEditor {
+        let mut c = CaptureEditor::new(templates, 0, now, None);
+        c.file = file.to_string();
+        c.content = Content::with_text(entry);
+        // Typed in, as far as Esc is concerned: discarding asks first.
+        c.edited = true;
+        c.import = Some(written);
+        c
+    }
 }
 
 /// `TODO` in the template picker: the template's name.
@@ -222,6 +246,30 @@ fn header<'a>(
     } else {
         "Ctrl+Enter"
     };
+    if c.import.is_some() {
+        return row![
+            text(format!("Imported, goes to the bottom of {}", c.file))
+                .size(13)
+                .style(dim),
+            space::horizontal().width(Fill),
+            with_hint(
+                button(text("Discard").size(13))
+                    .on_press(Message::CaptureCancel)
+                    .padding([3, 10])
+                    .style(crate::style::outline),
+                "Don't import it: the copied file is removed (Esc)",
+            ),
+            with_hint(
+                button(text("Save").size(13))
+                    .on_press(Message::CaptureSave)
+                    .padding([3, 10]),
+                format!("Save the note ({save})"),
+            ),
+        ]
+        .spacing(10)
+        .align_y(iced::Center)
+        .into();
+    }
     row![
         text("New entry in").size(13).style(dim),
         with_hint(

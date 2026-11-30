@@ -7,6 +7,7 @@
 //! | Action       | Linux        | macOS |
 //! |--------------|--------------|-------|
 //! | Capture      | Ctrl+Shift+N | ⌘N    |
+//! | Import       | Ctrl+Shift+I | ⌘I    |
 //! | Edit         | Ctrl+Shift+E | ⌘E    |
 //! | Open folder  | Ctrl+Shift+O | ⌘O    |
 //! | Paste image  | Ctrl+Shift+V | ⌘V    |
@@ -28,6 +29,7 @@ use iced::keyboard::{Key, Modifiers};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppKey {
     Capture,
+    Import,
     Edit,
     OpenFolder,
     PasteImage,
@@ -56,6 +58,7 @@ impl AppKey {
         let mac = cfg!(target_os = "macos");
         let (shift, key) = match self {
             AppKey::Capture => (!mac, "N"),
+            AppKey::Import => (!mac, "I"),
             AppKey::Edit => (!mac, "E"),
             AppKey::OpenFolder => (!mac, "O"),
             AppKey::PasteImage => (!mac, "V"),
@@ -101,6 +104,7 @@ pub fn app_key(key: &Key, physical: Physical, m: Modifiers) -> Option<AppKey> {
     let moved = m.shift() != mac;
     Some(match (c, m.shift()) {
         ('n', _) if moved => AppKey::Capture,
+        ('i', _) if moved => AppKey::Import,
         ('e', _) if moved => AppKey::Edit,
         ('o', _) if moved => AppKey::OpenFolder,
         ('v', _) if moved => AppKey::PasteImage,

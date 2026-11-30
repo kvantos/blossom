@@ -97,6 +97,16 @@ enum Command {
         #[arg(long, short)]
         body: Option<String>,
     },
+    /// Import emails (.eml) and documents as notes: each file is copied
+    /// into the vault and gets a heading (S20).
+    Import {
+        /// The files to import.
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+        /// Vault-relative file to add to (default: `inbox` in the config, else inbox.org).
+        #[arg(long, short)]
+        file: Option<String>,
+    },
     /// Move a heading (`FILE:LINE`, any line of its section) to its archive location.
     Archive {
         /// The heading, e.g. `work.org:12`.
@@ -281,6 +291,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             }
             capture(&mut s, &title.join(" "), file, keyword, body)
         }
+        Command::Import { files, file } => import(&mut s, &files, file),
         Command::Archive { at } => {
             let h = heading_at(&s.vault, &at)?;
             let out = s
@@ -330,6 +341,59 @@ impl From<WriteError> for CaptureError {
     fn from(e: WriteError) -> Self {
         CaptureError::Write(e)
     }
+}
+
+/// The largest file imported (S20 R16).
+const IMPORT_LIMIT: u64 = 100 * 1024 * 1024;
+
+/// `blsm import`: each file stored and filed at the bottom of `file`; one
+/// imported before is reported and skipped (S20 R4, R9).
+fn import(
+    s: &mut Session,
+    files: &[std::path::PathBuf],
+    file: Option<String>,
+) -> Result<(), Box<dyn Error>> {
+    use blossom_core::capture::Target;
+    use blossom_vault::ops::OpError;
+    let path = file.unwrap_or_else(|| s.config.inbox());
+    if std::path::Path::new(&path)
+        .extension()
+        .is_none_or(|e| e != "org")
+    {
+        return Err(fail(format!("{path}: import target must be an .org file")));
+    }
+    for f in files {
+        let shown = f.display();
+        let size = std::fs::metadata(f)
+            .map_err(|e| fail(format!("{shown}: {e}")))?
+            .len();
+        if size > IMPORT_LIMIT {
+            return Err(fail(format!("{shown}: larger than 100 MB; not imported")));
+        }
+        let bytes = std::fs::read(f).map_err(|e| fail(format!("{shown}: {e}")))?;
+        let name = f
+            .file_name()
+            .map_or_else(|| "file".to_string(), |n| n.to_string_lossy().into_owned());
+        let folder = s.config.attachments_folder().to_string();
+        match s
+            .vault
+            .prepare_import(&path, &folder, &name, &bytes, s.ctx.now)
+        {
+            Err(OpError::AlreadyImported { path: at, line, .. }) => {
+                eprintln!("blsm: {shown}: imported before, {at}:{}", line + 1);
+            }
+            Err(e) => return Err(e.into()),
+            Ok(p) => {
+                let out = s
+                    .vault
+                    .capture(&path, &Target::Bottom, &p.entry, s.ctx.now.date())
+                    .inspect_err(|_| s.vault.discard_import(&p.written))?;
+                output::moved(&out, s.json)?;
+            }
+        }
+    }
+    s.index.sync(&s.vault)?;
+    Ok(())
 }
 
 fn capture(

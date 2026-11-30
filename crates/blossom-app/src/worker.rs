@@ -206,6 +206,16 @@ pub enum Request {
         /// The content.
         bytes: Arc<Vec<u8>>,
     },
+    /// Copy `source` in as an import for `file` and build its entry
+    /// (S20 R8).
+    PrepareImport {
+        /// The org file the entry will go to.
+        file: String,
+        /// The file to import.
+        source: PathBuf,
+    },
+    /// Remove the files of an import that wasn't filed.
+    DiscardImport(Vec<String>),
     /// Copy a file (dropped on the window) in as an attachment of `file`.
     AttachFile {
         /// The org file.
@@ -293,6 +303,22 @@ pub enum Event {
         path: String,
         /// The file's content.
         data: Option<Arc<Vec<u8>>>,
+    },
+    /// An import is ready for the capture editor (S20 R8).
+    Prepared {
+        /// The org file the entry goes to.
+        file: String,
+        /// The entry and the files stored for it.
+        prepared: Arc<blossom_vault::Prepared>,
+    },
+    /// `name` was imported before, by heading `heading` of `path` (S20 R4).
+    AlreadyImported {
+        /// The file picked.
+        name: String,
+        /// The org file holding the earlier note.
+        path: String,
+        /// Its heading.
+        heading: usize,
     },
     /// An attachment was stored.
     Attached {
@@ -691,6 +717,8 @@ fn handle_other(o: &mut Open, request: Request, loaded: Option<&str>, emit: &mut
         Request::LoadImage { .. }
         | Request::Attach { .. }
         | Request::AttachFile { .. }
+        | Request::PrepareImport { .. }
+        | Request::DiscardImport(_)
         | Request::OpenDiagram { .. }
         | Request::SaveDiagram { .. } => handle_file(o, request, emit),
         _ => handle_op(o, request, loaded, emit),
@@ -770,6 +798,42 @@ fn read_limited(full: &std::path::Path) -> Result<Vec<u8>, String> {
         return Err(format!("larger than {} MB", MAX_FILE / 1024 / 1024));
     }
     std::fs::read(full).map_err(|e| e.to_string())
+}
+
+/// The largest file imported (S20 R16).
+const MAX_IMPORT: u64 = 100 * 1024 * 1024;
+
+/// Copies `source` in for an entry in `file` (S20 R8).
+fn prepare_import(o: &Open, file: String, source: &std::path::Path, emit: &mut dyn FnMut(Event)) {
+    let name = source
+        .file_name()
+        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    let bytes = match std::fs::metadata(source) {
+        Ok(m) if m.len() > MAX_IMPORT => Err("larger than 100 MB".to_string()),
+        Ok(m) if !m.is_file() => Err("not a file".to_string()),
+        Ok(_) => std::fs::read(source).map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    let bytes = match bytes {
+        Ok(b) => b,
+        Err(e) => return emit(Event::Error(format!("Couldn't import {name}: {e}"))),
+    };
+    let folder = o.settings.attachments.as_str();
+    let now = chrono::Local::now().naive_local();
+    match o.vault.prepare_import(&file, folder, &name, &bytes, now) {
+        Ok(p) => emit(Event::Prepared {
+            file,
+            prepared: Arc::new(p),
+        }),
+        Err(OpError::AlreadyImported { path, heading, .. }) => {
+            emit(Event::AlreadyImported {
+                name,
+                path,
+                heading,
+            });
+        }
+        Err(e) => emit(Event::Error(format!("Couldn't import {name}: {e}"))),
+    }
 }
 
 /// The diagram source file's extension.
@@ -917,6 +981,8 @@ fn handle_file(o: &Open, request: Request, emit: &mut dyn FnMut(Event)) {
                 Err(e) => emit(Event::Error(format!("Couldn't attach {name}: {e}"))),
             }
         }
+        Request::PrepareImport { file, source } => prepare_import(o, file, &source, emit),
+        Request::DiscardImport(written) => o.vault.discard_import(&written),
         Request::OpenDiagram { file, path } => match open_diagram(o, &file, &path) {
             Ok((scene, base)) => emit(Event::Diagram {
                 file,

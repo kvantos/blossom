@@ -47,6 +47,7 @@ blossom/
 │   ├── blossom-vault/      # folder access, file watching, ignore list, revisions
 │   ├── blossom-index/      # tantivy index and query language
 │   ├── blossom-semantic/   # embeddings and vector store (semantic search)
+│   ├── blossom-import/     # emails and documents to Org entries, no file I/O (S20, 2026-11-30)
 │   ├── blsm/               # CLI binary (clap)
 │   └── blossom-app/        # iced GUI binary
 └── fuzz/                   # libFuzzer targets, run on stable (`make fuzz`)

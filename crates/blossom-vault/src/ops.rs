@@ -63,6 +63,16 @@ pub enum OpError {
     Write(WriteError),
     /// Nothing to do, with why.
     Nothing(String),
+    /// The file was imported before, by the heading at `line` of `path`
+    /// (S20 R4).
+    AlreadyImported {
+        /// The org file.
+        path: String,
+        /// The heading's line (0-based).
+        line: usize,
+        /// The heading's index in the file.
+        heading: usize,
+    },
 }
 
 impl fmt::Display for OpError {
@@ -82,6 +92,13 @@ impl fmt::Display for OpError {
             }
             OpError::Write(e) => write!(f, "{e}"),
             OpError::Nothing(why) => f.write_str(why),
+            OpError::AlreadyImported { path, line, .. } => {
+                write!(
+                    f,
+                    "this file was imported before, in {path} at line {}",
+                    line + 1
+                )
+            }
         }
     }
 }

@@ -1,0 +1,276 @@
+//! Importing a file as a note (S20): the original is copied into the
+//! attachments folder of the file the note goes to, an email's own
+//! attachments beside it, and the entry is built for capture. Importing the
+//! same file twice finds the first note instead of making a copy (R4).
+
+use std::fmt::Write as _;
+
+use blossom_import::{Kind, Source, email, file_stem};
+use chrono::NaiveDateTime;
+use sha2::{Digest, Sha256};
+
+use crate::Vault;
+use crate::ops::OpError;
+
+/// An import ready to be filed: the entry, and the files written for it
+/// (removed again by [`Vault::discard_import`] when it isn't).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prepared {
+    /// The Org entry, `* Title` …
+    pub entry: String,
+    /// The heading's title.
+    pub title: String,
+    /// What was imported.
+    pub kind: Kind,
+    /// The vault-relative paths of the files stored for it.
+    pub written: Vec<String>,
+}
+
+/// Where a file was imported before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The org file.
+    pub path: String,
+    /// The heading's line (0-based).
+    pub line: usize,
+    /// The heading's index in the file.
+    pub heading: usize,
+}
+
+/// The SHA-256 of `bytes`, as lower-case hex.
+#[must_use]
+pub fn sha256(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in Sha256::digest(bytes) {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+impl Vault {
+    /// The note that imported a file with hash `sha` (`:SHA256:`), if any.
+    ///
+    /// # Errors
+    ///
+    /// When the vault can't be listed.
+    pub fn find_import(&self, sha: &str) -> std::io::Result<Option<Found>> {
+        let needle = format!(":SHA256: {sha}");
+        for f in self.list()?.files {
+            let Ok((text, _)) = self.read(&f.path) else {
+                continue;
+            };
+            if let Some(at) = text.find(&needle) {
+                // The heading the drawer belongs to.
+                let doc = blossom_core::Document::parse(text.clone(), self.keywords().clone());
+                let heading = doc
+                    .headings()
+                    .iter()
+                    .rposition(|h| h.spans.line.start <= at)
+                    .unwrap_or(0);
+                let start = doc.heading(heading).map_or(0, |h| h.spans.line.start);
+                let line = text[..start].matches('\n').count();
+                return Ok(Some(Found {
+                    path: f.path,
+                    line,
+                    heading,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Stores `bytes` (a file named `name`) as an attachment of `org_file`
+    /// (in `folder`) and builds its entry (S20 R1–R4). An email's own
+    /// attachments are stored beside it.
+    ///
+    /// # Errors
+    ///
+    /// [`OpError::AlreadyImported`] when a note has imported the same bytes
+    /// before; a write error.
+    pub fn prepare_import(
+        &self,
+        org_file: &str,
+        folder: &str,
+        name: &str,
+        bytes: &[u8],
+        now: NaiveDateTime,
+    ) -> Result<Prepared, OpError> {
+        let sha = sha256(bytes);
+        if let Some(found) = self
+            .find_import(&sha)
+            .map_err(|e| OpError::Write(e.into()))?
+        {
+            return Err(OpError::AlreadyImported {
+                path: found.path,
+                line: found.line,
+                heading: found.heading,
+            });
+        }
+        let kind = Kind::of(name, bytes);
+        let mail = (kind == Kind::Email).then(|| email::read(bytes)).flatten();
+        let stem_of_name = name.rsplit_once('.').map_or(name, |(s, _)| s);
+        let title = mail
+            .as_ref()
+            .map_or_else(|| stem_of_name.trim().to_string(), |m| m.subject.clone());
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .filter(|e| !e.is_empty() && e.len() <= 8)
+            .unwrap_or_else(|| "bin".to_string());
+        let mut written = Vec::new();
+        let result = (|| {
+            let (path, link) = self.attach(
+                org_file,
+                folder,
+                &format!("{}.{ext}", file_stem(&title)),
+                bytes,
+            )?;
+            written.push(path);
+            let source = Source {
+                link,
+                sha256: sha.clone(),
+                imported: now,
+            };
+            let entry = match &mail {
+                Some(m) => {
+                    let mut links = Vec::new();
+                    for a in &m.attachments {
+                        let (path, link) = self.attach(org_file, folder, &a.name, &a.bytes)?;
+                        written.push(path);
+                        links.push((a.name.clone(), link));
+                    }
+                    blossom_import::email_entry(m, &source, &links)
+                }
+                None => blossom_import::file_entry(&title, &source),
+            };
+            Ok::<String, crate::WriteError>(entry)
+        })();
+        match result {
+            Ok(entry) => Ok(Prepared {
+                entry,
+                title,
+                kind,
+                written,
+            }),
+            Err(e) => {
+                self.discard_import(&written);
+                Err(OpError::Write(e))
+            }
+        }
+    }
+
+    /// Removes files [`Vault::prepare_import`] stored, when the entry
+    /// isn't filed after all. Files that are gone already are fine.
+    pub fn discard_import(&self, written: &[String]) {
+        for path in written {
+            if let Ok(full) = self.full_path(path) {
+                let _ = std::fs::remove_file(full);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blossom_core::Keywords;
+    use blossom_core::capture::Target;
+
+    fn vault() -> (tempfile::TempDir, Vault) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("inbox.org"), "* Old\n").unwrap();
+        let v = Vault::open(dir.path(), Keywords::default(), &[]).unwrap();
+        (dir, v)
+    }
+
+    fn now() -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 30)
+            .unwrap()
+            .and_hms_opt(10, 15, 0)
+            .unwrap()
+    }
+
+    const EML: &[u8] = b"From: Anna <anna@example.com>\r\nSubject: Seeds order\r\n\
+Date: Fri, 27 Nov 2026 14:02:00 +0000\r\n\
+Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\
+Content-Type: text/plain\r\n\r\nBeans and peas.\r\n--b\r\n\
+Content-Type: text/csv; name=list.csv\r\nContent-Disposition: attachment\r\n\r\n\
+beans,2\r\n--b--\r\n";
+
+    #[test]
+    fn an_email_is_stored_and_filed_once() {
+        // S20 R1, R4.
+        let (dir, v) = vault();
+        let p = v
+            .prepare_import("inbox.org", "attachments", "Seeds order.eml", EML, now())
+            .unwrap();
+        assert_eq!(p.title, "Seeds order");
+        assert_eq!(
+            p.written,
+            [
+                "attachments/inbox/seeds-order.eml",
+                "attachments/inbox/list.csv"
+            ]
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("attachments/inbox/seeds-order.eml")).unwrap(),
+            EML
+        );
+        assert!(
+            p.entry
+                .starts_with("* Seeds order\n:PROPERTIES:\n:FROM: Anna <anna@example.com>\n")
+        );
+        assert!(
+            p.entry
+                .contains(":SOURCE: [[file:attachments/inbox/seeds-order.eml]]\n")
+        );
+        assert!(p.entry.contains("Beans and peas.\n"));
+        assert!(
+            p.entry
+                .contains("- [[file:attachments/inbox/list.csv][list.csv]]\n")
+        );
+        v.capture("inbox.org", &Target::Bottom, &p.entry, now().date())
+            .unwrap();
+        // The same bytes again: the note is found, nothing is copied.
+        let again = v.prepare_import("inbox.org", "attachments", "copy.eml", EML, now());
+        assert!(
+            matches!(&again, Err(OpError::AlreadyImported { path, line: 1, heading: 1 }) if path == "inbox.org"),
+            "{again:?}"
+        );
+        assert!(
+            !dir.path()
+                .join("attachments/inbox/seeds-order-1.eml")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn other_files_and_discarding() {
+        let (dir, v) = vault();
+        let p = v
+            .prepare_import(
+                "inbox.org",
+                "attachments",
+                "Scan 0001.PDF",
+                b"%PDF-1.4 x",
+                now(),
+            )
+            .unwrap();
+        assert_eq!(p.kind, Kind::Pdf);
+        assert_eq!(p.written, ["attachments/inbox/scan-0001.pdf"]);
+        assert!(p.entry.starts_with("* Scan 0001\n:PROPERTIES:\n:SOURCE: "));
+        v.discard_import(&p.written);
+        assert!(!dir.path().join("attachments/inbox/scan-0001.pdf").exists());
+        // Not filed, so importing it again works.
+        assert!(
+            v.prepare_import(
+                "inbox.org",
+                "attachments",
+                "Scan 0001.PDF",
+                b"%PDF-1.4 x",
+                now()
+            )
+            .is_ok()
+        );
+    }
+}

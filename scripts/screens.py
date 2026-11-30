@@ -62,6 +62,7 @@ SCREENS = {
     "headings-filter": {"BLOSSOM_SCREENSHOT_FILTER": "todo,notes"},
     "headings-journal": {"BLOSSOM_SCREENSHOT_FILE": "journal.org"},
     "code-block": {"BLOSSOM_SCREENSHOT_HEADING": "7"},
+    "import-drop": {"BLOSSOM_SCREENSHOT_DROP": "Allotment meeting.eml"},
     "code-edit": {"BLOSSOM_SCREENSHOT_HEADING": "7", "BLOSSOM_SCREENSHOT_EDIT": "1"},
     "menu-file": {"BLOSSOM_SCREENSHOT_MENU": "file"},
     "log": {"BLOSSOM_SCREENSHOT_LOG": "1"},

@@ -11,6 +11,7 @@ pub mod attach;
 pub mod config;
 mod conflict;
 mod ignore;
+mod import;
 pub mod ops;
 mod watch;
 
@@ -25,8 +26,10 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use blossom_core::{Document, Keywords};
 
+pub use blossom_import::Kind as ImportKind;
 pub use conflict::conflict_base;
 pub use ignore::IgnorePatterns;
+pub use import::{Found, Prepared, sha256};
 pub use watch::VaultWatcher;
 
 /// Ignore files read from the vault root, in this order.
