@@ -287,6 +287,8 @@ pub enum ImportSetting {
     Downloaded(Result<String, String>),
     /// Open a web page (a model's licence).
     OpenLink(&'static str),
+    /// How scans are read (S20 R13).
+    Ocr(blossom_semantic::ocr::OcrChoice),
 }
 
 /// What the Settings panel does.
@@ -415,6 +417,9 @@ pub struct Panel {
     pub summary_server_model: String,
     /// The time zone picker: every zone, filtered as you type.
     pub zones: combo_box::State<String>,
+    /// Tesseract's languages when it is installed (S20 R13), looked up
+    /// when the panel opens.
+    pub tesseract: Option<Vec<String>>,
 }
 
 /// What the Search section shows besides the panel's own fields.
@@ -449,6 +454,11 @@ pub struct ImportState<'a> {
     pub downloaded: bool,
     /// A download under way: MB done and in all.
     pub downloading: Option<(u64, u64)>,
+    /// The config's `[import] ocr`, or `None` for a name the app doesn't
+    /// know.
+    pub ocr: Option<blossom_semantic::ocr::OcrChoice>,
+    /// `[import] languages`, when set.
+    pub languages: Option<&'a [String]>,
 }
 
 /// Everything the panel shows.
@@ -924,7 +934,8 @@ fn import_section<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message>
     let mut parts: Vec<Element<'a, Message>> = vec![
         text(
             "An imported document or email gets a short summary and tags, written on this \
-             computer by a small language model. The original file is kept beside the note.",
+             computer by a small language model. Scanned pages and pictures are read first, \
+             so their words can be searched. The original file is kept beside the note.",
         )
         .size(13)
         .into(),
@@ -944,7 +955,84 @@ fn import_section<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message>
         Some(SummaryChoice::Builtin(m)) => parts.push(summary_model_state(m, s)),
         Some(SummaryChoice::Off) | None => {}
     }
+    parts.push(heading("Reading scans"));
+    parts.push(ocr_choices(p, s));
     Column::with_children(parts).spacing(10).into()
+}
+
+/// The OCR engines, and which one Automatic uses (S20 R13).
+fn ocr_choices<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message> {
+    use blossom_semantic::ocr::{OCR_LICENCE, OcrChoice, TESSERACT_HINT, ocr_download_mb};
+    let label = |c: OcrChoice| match c {
+        OcrChoice::Auto => "Automatic".to_string(),
+        OcrChoice::Builtin => format!(
+            "Built-in, English ({} MB, downloaded on first use)",
+            ocr_download_mb()
+        ),
+        OcrChoice::Tesseract => "Tesseract, for other languages".to_string(),
+        OcrChoice::Off => "Off".to_string(),
+    };
+    let offered = OcrChoice::ALL
+        .into_iter()
+        .filter(|c| cfg!(feature = "builtin-model") || *c != OcrChoice::Builtin);
+    let choices = offered.map(|c| {
+        radio(label(c), c, s.ocr, |c| send_import(ImportSetting::Ocr(c)))
+            .size(16)
+            .text_size(14)
+            .into()
+    });
+    let note = |t: String| -> Element<'a, Message> { text(t).size(12).style(dim).into() };
+    let tesseract = match (&p.tesseract, s.languages) {
+        (Some(_), Some(chosen)) if !chosen.is_empty() => {
+            format!(
+                "Tesseract reads {} (set by `languages` in the settings file).",
+                chosen.join(", ")
+            )
+        }
+        (Some(langs), _) if langs.is_empty() => {
+            "Tesseract is installed, with no languages.".to_string()
+        }
+        (Some(langs), _) => format!("Tesseract is installed and reads {}.", langs.join(", ")),
+        (None, _) => {
+            format!("Tesseract isn't installed. To read other languages, {TESSERACT_HINT}.")
+        }
+    };
+    let about = match s.ocr {
+        Some(OcrChoice::Auto) if p.tesseract.is_some() => {
+            format!("Scanned pages and pictures are read with Tesseract. {tesseract}")
+        }
+        Some(OcrChoice::Auto) if cfg!(feature = "builtin-model") => format!(
+            "Scanned pages and pictures are read by the built-in engine, in English. {tesseract}"
+        ),
+        Some(OcrChoice::Off) => "Scans are imported with their link and title only.".to_string(),
+        Some(OcrChoice::Builtin) => "Scanned pages and pictures are read in English.".to_string(),
+        Some(OcrChoice::Auto | OcrChoice::Tesseract) => tesseract,
+        None => "The settings file names an OCR engine this build doesn't know; choose one above."
+            .to_string(),
+    };
+    let mut parts: Vec<Element<'a, Message>> =
+        vec![Column::from_iter(choices).spacing(8).into(), note(about)];
+    if cfg!(feature = "builtin-model")
+        && matches!(s.ocr, Some(OcrChoice::Builtin))
+            | (s.ocr == Some(OcrChoice::Auto) && p.tesseract.is_none())
+    {
+        let (licence, url) = OCR_LICENCE;
+        parts.push(
+            row![
+                text("Built-in engine's licence:").size(12).style(dim),
+                button(text(licence).size(12).style(|t: &iced::Theme| text::Style {
+                    color: Some(style::link(t))
+                }))
+                .on_press(send_import(ImportSetting::OpenLink(url)))
+                .padding(0)
+                .style(button::text),
+            ]
+            .spacing(4)
+            .align_y(iced::Center)
+            .into(),
+        );
+    }
+    Column::with_children(parts).spacing(6).into()
 }
 
 /// Whether the summary model is there, with its download and progress.

@@ -113,7 +113,9 @@ fn file_text(vault: &Vault, cache: Option<&Path>, org_file: &str, link: &str) ->
     }
     let name = full.file_name()?.to_string_lossy().into_owned();
     let text = blossom_vault::file_text(&name, &sha, &bytes)?;
-    if let Some(c) = &cached
+    // No text (a scan) isn't kept: reading the scan (S20 R13) fills it.
+    if !text.trim().is_empty()
+        && let Some(c) = &cached
         && let Some(dir) = c.parent()
         && fs::create_dir_all(dir).is_ok()
     {

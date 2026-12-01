@@ -30,11 +30,25 @@ pub struct Prepared {
     pub text: String,
     /// Why there is no text, or only some.
     pub problem: Option<Problem>,
+    /// The SHA-256 of the file, as in `:SHA256:`.
+    pub sha256: String,
+    /// What OCR should read (S20 R13): a PDF's pages without text, or the
+    /// picture itself; `None` when there is nothing to read.
+    pub scan: Option<ScanPages>,
     /// The vault-relative paths of the files stored for it.
     pub written: Vec<String>,
     /// An Import template's placeholders and their values (S20 R10):
     /// `%:from`, `%:to`, `%:subject`, `%:date`, `%:file`, `%a`, `%(body)`.
     pub fields: Vec<(String, String)>,
+}
+
+/// What OCR reads in an import (S20 R13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScanPages {
+    /// These 1-based pages of a PDF.
+    Pdf(Vec<u32>),
+    /// The imported picture.
+    Picture,
 }
 
 impl Prepared {
@@ -125,7 +139,7 @@ pub fn file_text(name: &str, sha: &str, bytes: &[u8]) -> Option<String> {
         Kind::Document => name
             .rsplit_once('.')
             .map_or_else(String::new, |(_, e)| e.to_ascii_lowercase()),
-        Kind::Email | Kind::Other => return None,
+        Kind::Email | Kind::Picture | Kind::Other => return None,
     };
     Some(read_document(&ext, sha, bytes).text)
 }
@@ -198,8 +212,13 @@ impl Vault {
         let mail = (kind == Kind::Email).then(|| email::read(bytes)).flatten();
         let doc = match kind {
             Kind::Pdf | Kind::Document => read_document(&ext, &sha, bytes),
+            Kind::Picture => Extracted {
+                problem: Some(Problem::Picture),
+                ..Extracted::default()
+            },
             Kind::Email | Kind::Other => Extracted::default(),
         };
+        let scan = scan_pages(kind, &doc);
         let stem_of_name = name.rsplit_once('.').map_or(name, |(s, _)| s);
         let title = match (&mail, &doc.title) {
             (Some(m), _) => m.subject.clone(),
@@ -255,6 +274,8 @@ impl Vault {
                     kind,
                     text: mail.map_or(doc.text, |m| m.body),
                     problem: doc.problem,
+                    sha256: sha,
+                    scan,
                     written,
                     fields,
                 })
@@ -274,6 +295,17 @@ impl Vault {
                 let _ = std::fs::remove_file(full);
             }
         }
+    }
+}
+
+/// What OCR should read in a file of `kind` that gave `doc` (S20 R13).
+fn scan_pages(kind: Kind, doc: &Extracted) -> Option<ScanPages> {
+    match kind {
+        Kind::Picture => Some(ScanPages::Picture),
+        Kind::Pdf if !doc.pages_without_text.is_empty() => {
+            Some(ScanPages::Pdf(doc.pages_without_text.clone()))
+        }
+        _ => None,
     }
 }
 
@@ -308,7 +340,7 @@ fn read_document(ext: &str, sha: &str, bytes: &[u8]) -> Extracted {
 }
 
 /// Makes `dir`, readable by this user only.
-fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;

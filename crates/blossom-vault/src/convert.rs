@@ -1,6 +1,7 @@
 //! Outside programs that read old document formats (S20 R14): pandoc for
-//! `.rtf`; antiword, catdoc or `LibreOffice` for `.doc`. Each is used only
-//! when it is on PATH, and is stopped after [`LIMIT`].
+//! `.rtf`; antiword, catdoc or `LibreOffice` for `.doc`; and Tesseract for
+//! scans (R13). Each is used only when it is on PATH, and is stopped after
+//! [`LIMIT`].
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use blossom_import::document::{Extracted, Problem, from_text};
+use blossom_import::scan::Picture;
 
 /// How long an outside program may take.
 pub const LIMIT: Duration = Duration::from_secs(60);
@@ -123,9 +125,103 @@ pub fn outside(path: &Path, ext: &str) -> Extracted {
     })
 }
 
+/// Tesseract, found on PATH (S20 R13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tesseract {
+    program: PathBuf,
+}
+
+impl Tesseract {
+    /// Tesseract when it is on PATH.
+    #[must_use]
+    pub fn find() -> Option<Tesseract> {
+        find("tesseract").map(|program| Tesseract { program })
+    }
+
+    /// Its installed languages (`eng`, `rus`, …), without `osd` (page
+    /// layout, not a language).
+    #[must_use]
+    pub fn languages(&self) -> Vec<String> {
+        let mut cmd = Command::new(&self.program);
+        cmd.arg("--list-langs");
+        run(cmd)
+            .unwrap_or_default()
+            .lines()
+            .skip_while(|l| !l.ends_with(':') && !l.contains("languages"))
+            .skip(1)
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && *l != "osd" && !l.contains(' '))
+            .map(String::from)
+            .collect()
+    }
+
+    /// The text Tesseract reads in `picture`, in `languages` (all it has
+    /// when empty). `None` when it fails or takes longer than [`LIMIT`].
+    #[must_use]
+    pub fn read(&self, picture: &Picture, languages: &[String]) -> Option<String> {
+        let dir = std::env::temp_dir().join(format!(
+            "blossom-ocr-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        crate::import::private_dir(&dir).ok()?;
+        let file = dir.join("page.pgm");
+        let text = if std::fs::write(&file, picture.pgm()).is_ok() {
+            let langs = if languages.is_empty() {
+                self.languages()
+            } else {
+                languages.to_vec()
+            };
+            let mut cmd = Command::new(&self.program);
+            cmd.arg(&file).arg("stdout");
+            if !langs.is_empty() {
+                cmd.arg("-l").arg(langs.join("+"));
+            }
+            run(cmd)
+        } else {
+            None
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        text
+    }
+}
+
+/// Tells temporary folders apart within this process.
+static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn tesseract_is_given_the_page_and_languages() {
+        // S20 R13: a stand-in that lists languages, or echoes its arguments
+        // and the picture's header.
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("tesseract");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nif [ \"$1\" = --list-langs ]; then\n\
+             printf 'List of available languages in \"/usr/share/tessdata/\" (3):\\neng\\nosd\\nrus\\n'\n\
+             else echo \"$2 $3 $4\"; head -c 2 \"$1\"; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = Tesseract { program };
+        assert_eq!(t.languages(), ["eng", "rus"]);
+        let page = Picture {
+            width: 1,
+            height: 1,
+            grey: vec![0],
+        };
+        assert_eq!(t.read(&page, &[]).as_deref(), Some("stdout -l eng+rus\nP5"));
+        assert_eq!(
+            t.read(&page, &["deu".to_string()]).as_deref(),
+            Some("stdout -l deu\nP5")
+        );
+    }
 
     #[test]
     fn programs_are_found_and_stopped() {

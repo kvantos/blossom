@@ -5,6 +5,7 @@
 pub mod document;
 pub mod email;
 pub mod html;
+pub mod scan;
 
 use std::fmt::Write as _;
 
@@ -28,6 +29,8 @@ pub enum Kind {
     Pdf,
     /// A Word, `OpenDocument` or RTF document.
     Document,
+    /// A picture (`.png`, `.jpg`): its text needs OCR (S20 R13).
+    Picture,
     /// Anything else: imported with its link and name only.
     Other,
 }
@@ -43,6 +46,7 @@ impl Kind {
             "eml" => Kind::Email,
             "pdf" => Kind::Pdf,
             "docx" | "odt" | "doc" | "rtf" => Kind::Document,
+            "png" | "jpg" | "jpeg" => Kind::Picture,
             _ if bytes.starts_with(b"%PDF-") => Kind::Pdf,
             _ => Kind::Other,
         }
@@ -199,6 +203,25 @@ pub fn without_summary_mark(entry: &str) -> String {
     out
 }
 
+/// `entry` without the scan's note (S20 R13), once its text is read: the
+/// first line that is exactly a [`document::Problem::Scanned`] or
+/// [`document::Problem::Picture`] note goes.
+#[must_use]
+pub fn without_scan_note(entry: &str) -> String {
+    use document::Problem;
+    let notes = [Problem::Scanned, Problem::Picture].map(Problem::note);
+    let mut out = String::with_capacity(entry.len());
+    let mut dropped = false;
+    for line in entry.split_inclusive('\n') {
+        if !dropped && notes.contains(&line.trim_end_matches(['\n', '\r'])) {
+            dropped = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// A heading line with `tags` added after its own, each once.
 fn with_tags(line: &str, tags: &[String]) -> String {
     let line = line.trim_end();
@@ -249,6 +272,17 @@ mod tests {
     }
 
     #[test]
+    fn the_scan_note_goes_once_read() {
+        let note = document::Problem::Scanned.note();
+        let entry = format!("* Scan\n:PROPERTIES:\n:END:\n{note}\nMine.\n");
+        assert_eq!(
+            without_scan_note(&entry),
+            "* Scan\n:PROPERTIES:\n:END:\nMine.\n"
+        );
+        assert_eq!(without_scan_note("* A\nB\n"), "* A\nB\n");
+    }
+
+    #[test]
     fn a_summary_goes_under_the_drawer() {
         // S20 R11, R6.
         let tags: Vec<String> = ["finance", "work"].map(String::from).to_vec();
@@ -295,7 +329,8 @@ mod tests {
         assert_eq!(Kind::of("Re: hello.EML", b""), Kind::Email);
         assert_eq!(Kind::of("scan0001", b"%PDF-1.7"), Kind::Pdf);
         assert_eq!(Kind::of("a.docx", b"PK"), Kind::Document);
-        assert_eq!(Kind::of("photo.jpg", b""), Kind::Other);
+        assert_eq!(Kind::of("photo.jpg", b""), Kind::Picture);
+        assert_eq!(Kind::of("notes.txt", b""), Kind::Other);
         assert_eq!(
             file_stem("Re: Q3 contract renewal"),
             "re-q3-contract-renewal"

@@ -801,7 +801,7 @@ fn read_limited(full: &std::path::Path) -> Result<Vec<u8>, String> {
 }
 
 /// The largest file imported (S20 R16).
-const MAX_IMPORT: u64 = 100 * 1024 * 1024;
+pub(crate) const MAX_IMPORT: u64 = 100 * 1024 * 1024;
 
 /// Copies `source` in for an entry in `file` (S20 R8).
 fn prepare_import(o: &Open, file: String, source: &std::path::Path, emit: &mut dyn FnMut(Event)) {

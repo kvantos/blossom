@@ -39,9 +39,14 @@ pub struct PendingSummary {
     pub since: Instant,
     /// Tells the job to stop.
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Waiting for the model's download: the title and text to summarise.
-    pub waiting: Option<(String, String)>,
-    /// Why there is no summary, once it failed.
+    /// Waiting for the model's download: the title and text to summarise,
+    /// and the scan to read first.
+    pub waiting: Option<Waiting>,
+    /// How far reading a scan has got (S20 R13); `None` once it is read,
+    /// or with no scan.
+    pub reading:
+        Option<std::sync::Arc<std::sync::Mutex<Option<blossom_semantic::ocr::OcrProgress>>>>,
+    /// The line to show instead, once the job failed: why.
     pub failed: Option<String>,
     /// The model's download while waiting for it: MB done and in all.
     pub download: Option<(u64, u64)>,
@@ -57,8 +62,9 @@ impl Drop for PendingSummary {
 impl PendingSummary {
     /// The line above the entry.
     pub fn status(&self, now: Instant) -> String {
-        if let Some(why) = &self.failed {
-            return format!("No summary: {why}");
+        use blossom_semantic::ocr::OcrProgress;
+        if let Some(line) = &self.failed {
+            return line.clone();
         }
         if self.waiting.is_some() {
             return match self.download {
@@ -68,11 +74,37 @@ impl PendingSummary {
                 None => "Waiting for the summary model…".to_string(),
             };
         }
-        format!(
-            "Summarising… ({} s)",
-            now.saturating_duration_since(self.since).as_secs()
-        )
+        let reading = self
+            .reading
+            .as_ref()
+            .and_then(|r| r.lock().ok().and_then(|p| *p));
+        match reading {
+            Some(OcrProgress::Downloading(done, total)) => format!(
+                "Downloading the text-reading model: {} of {} MB",
+                done / 1_000_000,
+                total.div_ceil(1_000_000)
+            ),
+            Some(OcrProgress::Page(n, total)) if total > 1 => {
+                format!("Reading the scan: page {n} of {total}")
+            }
+            Some(OcrProgress::Page(..)) => "Reading the scan…".to_string(),
+            None => format!(
+                "Summarising… ({} s)",
+                now.saturating_duration_since(self.since).as_secs()
+            ),
+        }
     }
+}
+
+/// A job waiting for the summary model's download.
+#[derive(Debug)]
+pub struct Waiting {
+    /// The entry's title.
+    pub title: String,
+    /// The file's text.
+    pub text: String,
+    /// A scan to read first.
+    pub scan: Option<crate::summaries::ScanJob>,
 }
 
 /// The entry being captured.
@@ -247,15 +279,23 @@ impl CaptureEditor {
         true
     }
 
-    /// Puts `summary` into the entry as one undoable step (S20 R11); the
-    /// cursor stays on the line it was on.
-    pub fn add_summary(&mut self, summary: &blossom_semantic::Summary) {
+    /// What reading an import gave, as one undoable step (S20 R11, R13):
+    /// the scan's note taken out when `read` (its text was found) and
+    /// `summary` put in. The cursor stays on the line it was on.
+    pub fn add_reading(&mut self, summary: Option<&blossom_semantic::Summary>, read: bool) {
         let old = self.content.text();
-        let new = blossom_vault::with_summary(&old, &summary.text, &summary.tags);
+        let mut new = if read {
+            blossom_vault::without_scan_note(&old)
+        } else {
+            old.clone()
+        };
+        if let Some(summary) = summary {
+            new = blossom_vault::with_summary(&new, &summary.text, &summary.tags);
+        }
         if new == old {
             return;
         }
-        let added = new.lines().count().saturating_sub(old.lines().count());
+        let (before, after) = (old.lines().count(), new.lines().count());
         // Lines from the first one that changed move down.
         let first = old
             .lines()
@@ -265,7 +305,7 @@ impl CaptureEditor {
         self.edit(Group::Single, |c| {
             let mut cursor = c.cursor();
             if cursor.position.line > first {
-                cursor.position.line += added;
+                cursor.position.line = (cursor.position.line + after).saturating_sub(before);
             }
             *c = Content::with_text(&new);
             c.move_to(Cursor {

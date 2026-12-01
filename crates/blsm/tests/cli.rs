@@ -42,6 +42,35 @@ impl Env {
             .unwrap()
     }
 
+    /// Runs with `dir` first on PATH.
+    #[cfg(unix)]
+    fn ok_with_path(&self, dir: &Path, args: &[&str]) -> String {
+        let root = self.dir.path();
+        let path = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_blsm"))
+            .env("PATH", path)
+            .arg("--vault")
+            .arg(root.join("vault"))
+            .arg("--config")
+            .arg(root.join("config.toml"))
+            .arg("--index-dir")
+            .arg(root.join("index"))
+            .args(["--now", "2026-11-23T10:30"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "blsm {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
     fn ok(&self, args: &[&str]) -> String {
         let out = self.run(args);
         assert!(
@@ -553,4 +582,75 @@ fn import_with_a_template_and_a_summary() {
     );
     let unknown = env.run(&["import", "-t", "zz", other.to_str().unwrap()]);
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("no capture template has the key"));
+}
+
+/// A one-page PDF whose page is a 2×2 grey picture and no text: a scan.
+fn scanned_pdf() -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
+         /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>"
+            .to_string(),
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 \
+         /ColorSpace /DeviceGray /Length 4 >>\nstream\n\u{0}\u{0}\u{0}\u{0}\nendstream"
+            .to_string(),
+        "<< /Length 30 >>\nstream\nq 595 0 0 842 0 0 cm /Im1 Do Q\nendstream".to_string(),
+    ];
+    let mut out = b"%PDF-1.5\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for o in offsets {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    out
+}
+
+#[test]
+#[cfg(unix)]
+fn import_reads_a_scan_with_tesseract() {
+    // S20 R13: a stand-in Tesseract on PATH reads the page; the scan's
+    // note goes, and search finds the text (R7). --no-ocr leaves the note.
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new(&[], "[import]\nsummary = \"off\"\nocr = \"tesseract\"\n");
+    let bin = env.dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let program = bin.join("tesseract");
+    fs::write(
+        &program,
+        "#!/bin/sh\nif [ \"$1\" = --list-langs ]; then printf 'List of available languages (1):\\neng\\n'; \
+         else printf 'Invoice from ACME for October hosting\\n'; fi\n",
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let scan = env.dir.path().join("scan.pdf");
+    fs::write(&scan, scanned_pdf()).unwrap();
+    env.ok_with_path(&bin, &["import", scan.to_str().unwrap()]);
+    let inbox = fs::read_to_string(env.vault().join("inbox.org")).unwrap();
+    assert!(!inbox.contains("No summary"), "{inbox}");
+    assert!(inbox.starts_with("* scan\n:PROPERTIES:\n"), "{inbox}");
+    let found = env.ok(&["search", "october hosting"]);
+    assert!(found.contains("scan"), "{found}");
+    let copy = env.dir.path().join("copy.pdf");
+    let mut other = scanned_pdf();
+    other.extend(b"% another file\n");
+    fs::write(&copy, other).unwrap();
+    env.ok_with_path(&bin, &["import", "--no-ocr", copy.to_str().unwrap()]);
+    let inbox = fs::read_to_string(env.vault().join("inbox.org")).unwrap();
+    assert!(
+        inbox.contains("No summary: the pages are scanned pictures with no text."),
+        "{inbox}"
+    );
 }

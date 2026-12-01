@@ -13,16 +13,21 @@ builtin-model = [
     "dep:candle-core",
     "dep:candle-nn",
     "dep:candle-transformers",
+    "dep:ocrs",
+    "dep:rten",
     "dep:sha2",
     "dep:tokenizers",
 ]
 
 [dependencies]
+blossom-import.workspace = true
 blossom-index.workspace = true
 blossom-vault.workspace = true
 candle-core = { workspace = true, optional = true }
 candle-nn = { workspace = true, optional = true }
 candle-transformers = { workspace = true, optional = true }
+ocrs = { workspace = true, optional = true }
+rten = { workspace = true, optional = true }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 tokenizers = { workspace = true, optional = true }

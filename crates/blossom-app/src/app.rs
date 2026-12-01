@@ -427,7 +427,7 @@ pub enum Message {
     /// The "By meaning" switch changed.
     SearchMeaning(bool),
     /// An import's summary is ready, or failed (S20 R11): the job's id.
-    Summarised(u64, Result<blossom_semantic::Summary, String>),
+    Summarised(u64, crate::summaries::Outcome),
     /// A second passed while a summary is being written.
     SummaryTick,
     /// Download the model for search by meaning.
@@ -763,6 +763,7 @@ impl App {
             summary_server: self.config.import.server.clone().unwrap_or_default(),
             summary_server_model: self.config.import.server_model.clone().unwrap_or_default(),
             zones: iced::widget::combo_box::State::new(agenda::prefs::zone_names()),
+            tesseract: blossom_vault::convert::Tesseract::find().map(|t| t.languages()),
         }
     }
 
@@ -986,6 +987,9 @@ impl App {
             ImportSetting::Summary(c) => {
                 self.write_config(&[edit::Change::set(Some("import"), "summary", c.name())]);
             }
+            ImportSetting::Ocr(c) => {
+                self.write_config(&[edit::Change::set(Some("import"), "ocr", c.name())]);
+            }
             ImportSetting::Server(s) => {
                 if let Some(p) = &mut self.settings_panel {
                     p.summary_server = s;
@@ -1089,107 +1093,170 @@ impl App {
             template.map(|(i, _)| i),
         ));
         self.awaiting = Awaiting::Nothing;
-        let summary = self.start_summary(&prepared.title, &prepared.text);
+        let summary = self.start_reading(prepared);
         Task::batch([
             iced::widget::operation::focus(capture_editor::EDITOR),
             summary,
         ])
     }
 
-    /// Starts the summary of an import being captured (S20 R11): at once,
-    /// or after the model's download. Nothing when summaries are off or
-    /// the file gave no text.
-    fn start_summary(&mut self, title: &str, text: &str) -> Task<Message> {
-        if text.trim().is_empty() {
-            return Task::none();
-        }
-        let how = match blossom_semantic::Summarizer::from_config(&self.config.import) {
-            Ok(blossom_semantic::Summarizer::Off) => return Task::none(),
+    /// Starts reading an import being captured (S20 R11, R13): its scan
+    /// first, then its summary; at once, or after the summary model's
+    /// download. Nothing when there is no scan to read and summaries are
+    /// off or the file gave no text.
+    fn start_reading(&mut self, prepared: &blossom_vault::Prepared) -> Task<Message> {
+        use blossom_semantic::Summarizer;
+        let how = match Summarizer::from_config(&self.config.import) {
             Ok(how) => how,
             Err(e) => {
                 self.say(format!("No summary: {e}"));
-                return Task::none();
+                Summarizer::Off
             }
         };
+        let scan = match self.scan_job(prepared) {
+            Some(Ok(scan)) => Some(scan),
+            Some(Err(e)) => {
+                self.say(format!("The scan wasn't read: {e}"));
+                None
+            }
+            None => None,
+        };
+        let summarise = how != Summarizer::Off && !prepared.text.trim().is_empty();
+        if scan.is_none() && !summarise {
+            return Task::none();
+        }
         let Some(data_dir) = self.template.data_dir.clone().or_else(config::data_dir) else {
             return Task::none();
         };
         self.summary_jobs += 1;
         let id = self.summary_jobs;
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let needs_download = matches!(how, blossom_semantic::Summarizer::Builtin(m)
+        let needs_download = matches!(how, Summarizer::Builtin(m)
             if cfg!(feature = "builtin-model") && !m.is_downloaded(&data_dir));
         let Some(c) = self.capture.as_mut() else {
             return Task::none();
+        };
+        let job = capture_editor::Waiting {
+            title: prepared.title.clone(),
+            text: prepared.text.clone(),
+            scan,
         };
         c.summary = Some(capture_editor::PendingSummary {
             id,
             since: Instant::now(),
             cancel: cancel.clone(),
-            waiting: needs_download.then(|| (title.to_string(), text.to_string())),
+            reading: job.scan.as_ref().map(|s| s.progress.clone()),
+            waiting: None,
             failed: None,
             download: None,
         });
         if needs_download {
+            if let Some(s) = c.summary.as_mut() {
+                s.waiting = Some(job);
+            }
             if self.summary_download.is_some() {
                 return Task::none();
             }
             return self.on_import_setting(settings_panel::ImportSetting::Download);
         }
-        self.run_summary(id, how, data_dir, title, text, cancel)
+        self.run_summary(id, how, data_dir, job, cancel)
     }
 
-    /// Hands a summary job to the summary thread.
+    /// What OCR should read in `prepared` (S20 R13), and with what; an
+    /// error when the chosen engine can't be used; `None` for nothing.
+    fn scan_job(
+        &self,
+        prepared: &blossom_vault::Prepared,
+    ) -> Option<Result<crate::summaries::ScanJob, String>> {
+        use blossom_semantic::ocr::{OcrChoice, OcrProgress};
+        let pages = prepared.scan.clone()?;
+        let engine =
+            OcrChoice::from_config(&self.config.import).and_then(|c| c.engine(&self.config.import));
+        let engine = match engine {
+            Ok(None) => return None,
+            Ok(Some(e)) => e,
+            Err(e) => return Some(Err(e)),
+        };
+        let root = self.root.as_ref()?;
+        let file = root.join(prepared.written.first()?);
+        let cache = self
+            .template
+            .index_dir
+            .clone()
+            .or_else(|| config::index_dir(root))
+            .map(|d| d.join("text").join(format!("{}.txt", prepared.sha256)));
+        Some(Ok(crate::summaries::ScanJob {
+            engine,
+            file,
+            pages,
+            cache,
+            progress: Arc::new(std::sync::Mutex::new(Some(OcrProgress::Page(0, 0)))),
+        }))
+    }
+
+    /// Hands a job to the summary thread.
     fn run_summary(
         &mut self,
         id: u64,
         how: blossom_semantic::Summarizer,
         data_dir: PathBuf,
-        title: &str,
-        text: &str,
+        job: capture_editor::Waiting,
         cancel: Arc<std::sync::atomic::AtomicBool>,
     ) -> Task<Message> {
         let (done, answer) = iced::futures::channel::oneshot::channel();
         self.summaries.send(crate::summaries::Job {
             how,
             data_dir,
-            title: title.to_string(),
-            text: text.to_string(),
+            title: job.title,
+            text: job.text,
             tags: self.tags.iter().map(|(t, _)| t.clone()).collect(),
+            scan: job.scan,
             cancel,
             done,
         });
         Task::perform(
-            async move { answer.await.unwrap_or_else(|_| Err("stopped".into())) },
+            async move {
+                answer.await.unwrap_or_else(|_| crate::summaries::Outcome {
+                    read: None,
+                    summary: Some(Err("stopped".into())),
+                })
+            },
             move |r| Message::Summarised(id, r),
         )
     }
 
     /// The summary model's download ended (`failed` says why not): the
-    /// summary waiting for it starts, or says why it can't.
+    /// job waiting for it starts, or says why it can't.
     fn summary_model_ready(&mut self, failed: Option<&String>) -> Task<Message> {
         let Some(s) = self.capture.as_mut().and_then(|c| c.summary.as_mut()) else {
             return Task::none();
         };
-        let Some((title, text)) = s.waiting.take() else {
+        let Some(job) = s.waiting.take() else {
             return Task::none();
         };
+        let mut how = blossom_semantic::Summarizer::from_config(&self.config.import)
+            .unwrap_or(blossom_semantic::Summarizer::Off);
         if let Some(e) = failed {
-            s.failed = Some(format!("the summary model didn't download ({e})"));
-            return Task::none();
+            if job.scan.is_none() {
+                s.failed = Some(format!(
+                    "No summary: the summary model didn't download ({e})"
+                ));
+                return Task::none();
+            }
+            // The scan is still read, for search.
+            how = blossom_semantic::Summarizer::Off;
         }
         s.since = Instant::now();
         let (id, cancel) = (s.id, s.cancel.clone());
-        let how = blossom_semantic::Summarizer::from_config(&self.config.import);
-        let data_dir = self.template.data_dir.clone().or_else(config::data_dir);
-        match (how, data_dir) {
-            (Ok(how), Some(dir)) => self.run_summary(id, how, dir, &title, &text, cancel),
-            _ => Task::none(),
+        match self.template.data_dir.clone().or_else(config::data_dir) {
+            Some(dir) => self.run_summary(id, how, dir, job, cancel),
+            None => Task::none(),
         }
     }
 
-    /// A summary job ended: its summary goes into the entry it was for.
-    fn summarised(&mut self, id: u64, r: Result<blossom_semantic::Summary, String>) {
+    /// A reading job ended: the scan's note leaves the entry once its text
+    /// is read, and the summary goes in (S20 R11, R13).
+    fn summarised(&mut self, id: u64, outcome: &crate::summaries::Outcome) {
         let Some(c) = self
             .capture
             .as_mut()
@@ -1197,17 +1264,39 @@ impl App {
         else {
             return;
         };
-        match r {
-            Ok(summary) => {
-                c.summary = None;
-                c.add_summary(&summary);
+        let builtin = matches!(
+            blossom_semantic::ocr::OcrChoice::from_config(&self.config.import)
+                .and_then(|o| o.engine(&self.config.import)),
+            Ok(Some(blossom_semantic::ocr::OcrEngine::Builtin))
+        );
+        let mut problem = None;
+        let read = matches!(&outcome.read, Some(Ok(t)) if !t.is_empty());
+        match &outcome.read {
+            Some(Ok(t)) if !t.is_empty() => {}
+            Some(Ok(_)) if builtin => {
+                problem = Some(format!(
+                    "No readable English text in the scan. For other languages, {}.",
+                    blossom_semantic::ocr::TESSERACT_HINT
+                ));
             }
-            Err(e) => {
+            Some(Ok(_)) => problem = Some("No readable text in the scan.".to_string()),
+            Some(Err(e)) => problem = Some(format!("The scan wasn't read: {e}")),
+            None => {}
+        }
+        if let Some(Err(e)) = &outcome.summary {
+            problem = Some(format!("No summary: {e}"));
+        }
+        let summary = outcome.summary.as_ref().and_then(|r| r.as_ref().ok());
+        c.add_reading(summary, read);
+        match problem {
+            Some(line) => {
                 if let Some(s) = c.summary.as_mut() {
-                    s.failed = Some(e.clone());
+                    s.failed = Some(line.clone());
+                    s.reading = None;
                 }
-                self.say(format!("No summary: {e}"));
+                self.say(line);
             }
+            None => c.summary = None,
         }
     }
 
@@ -1277,6 +1366,8 @@ impl App {
                         .zip(self.template.data_dir.clone().or_else(config::data_dir))
                         .is_some_and(|(m, dir)| m.is_downloaded(&dir)),
                     downloading: self.summary_download.as_ref().map(|d| (d.done, d.total)),
+                    ocr: blossom_semantic::ocr::OcrChoice::from_config(import).ok(),
+                    languages: import.languages.as_deref(),
                 }
             },
         }))
@@ -1903,7 +1994,7 @@ impl App {
                 self.send_search();
                 return iced::widget::operation::focus(search::INPUT);
             }
-            Message::Summarised(id, r) => self.summarised(id, r),
+            Message::Summarised(id, r) => self.summarised(id, &r),
             Message::SummaryTick => {}
             Message::DownloadModel => self.send(Request::DownloadModel),
             Message::CancelDownload => self.send(Request::CancelDownload),
@@ -6667,6 +6758,15 @@ mod tests {
         let _ = a.view();
         let _ = a.update(import(ImportSetting::Summary(SummaryChoice::Off)));
         assert_eq!(a.config.import.summary.as_deref(), Some("off"));
+        // How scans are read (S20 R13).
+        let _ = a.update(import(ImportSetting::Ocr(
+            blossom_semantic::ocr::OcrChoice::Tesseract,
+        )));
+        assert_eq!(
+            Config::load(&path).unwrap().import.ocr.as_deref(),
+            Some("tesseract")
+        );
+        let _ = a.view();
         // A download's progress and end; one that was cancelled says so.
         a.summary_download = Some(SummaryDownload {
             done: 0,
@@ -7454,6 +7554,8 @@ mod tests {
                     kind: blossom_vault::ImportKind::Pdf,
                     text: text.into(),
                     problem: None,
+                    sha256: String::new(),
+                    scan: None,
                     written: vec!["attachments/inbox/invoice-7.pdf".into()],
                     fields: Vec::new(),
                 }),
@@ -7487,9 +7589,13 @@ mod tests {
             text: "An invoice for hosting.".into(),
             tags: vec!["finance".into()],
         };
-        let _ = a.update(Message::Summarised(id + 1, Ok(summary.clone())));
+        let done = |r| crate::summaries::Outcome {
+            read: None,
+            summary: Some(r),
+        };
+        let _ = a.update(Message::Summarised(id + 1, done(Ok(summary.clone()))));
         assert!(a.capture.as_ref().unwrap().summary.is_some());
-        let _ = a.update(Message::Summarised(id, Ok(summary)));
+        let _ = a.update(Message::Summarised(id, done(Ok(summary))));
         let c = a.capture.as_mut().unwrap();
         assert!(c.summary.is_none());
         assert_eq!(
@@ -7517,11 +7623,97 @@ mod tests {
             .clone();
         let _ = a.update(Message::Summarised(
             id,
-            Err("the server didn't answer".into()),
+            done(Err("the server didn't answer".into())),
         ));
         assert_eq!(pending(&a).1, "No summary: the server didn't answer");
         a.capture = None;
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_scanned_import_is_read_before_its_summary() {
+        // S20 R13: the scan is read on the summary thread; once its text
+        // is in, the scan's note leaves the entry with the summary, as one
+        // step. Finding nothing says how to read other languages.
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = loaded("* one\n");
+        a.template.data_dir = Some(dir.path().to_path_buf());
+        a.template.index_dir = Some(dir.path().join("index"));
+        a.config.import.summary = Some("server".into());
+        a.config.import.server = Some("http://127.0.0.1:9/v1".into());
+        a.config.import.ocr = Some("builtin".into());
+        let note = blossom_vault::ImportProblem::Scanned.note();
+        let prepared = || {
+            Message::Worker(Event::Prepared {
+                file: "inbox.org".into(),
+                prepared: Arc::new(blossom_vault::Prepared {
+                    entry: format!("* Scan 1\n:PROPERTIES:\n:SHA256: abc\n:END:\n{note}\n"),
+                    title: "Scan 1".into(),
+                    kind: blossom_vault::ImportKind::Pdf,
+                    text: String::new(),
+                    problem: Some(blossom_vault::ImportProblem::Scanned),
+                    sha256: "abc".into(),
+                    scan: Some(blossom_vault::ScanPages::Pdf(vec![1, 2])),
+                    written: vec!["attachments/inbox/scan-1.pdf".into()],
+                    fields: Vec::new(),
+                }),
+            })
+        };
+        let _ = a.update(prepared());
+        let s = a.capture.as_ref().and_then(|c| c.summary.as_ref()).unwrap();
+        let id = s.id;
+        assert_eq!(s.status(Instant::now()), "Reading the scan…");
+        let progress = s.reading.clone().unwrap();
+        *progress.lock().unwrap() = Some(blossom_semantic::ocr::OcrProgress::Page(2, 2));
+        assert_eq!(s.status(Instant::now()), "Reading the scan: page 2 of 2");
+        *progress.lock().unwrap() = Some(blossom_semantic::ocr::OcrProgress::Downloading(
+            3_000_000, 12_212_656,
+        ));
+        assert_eq!(
+            s.status(Instant::now()),
+            "Downloading the text-reading model: 3 of 13 MB"
+        );
+        let _ = a.update(Message::Summarised(
+            id,
+            crate::summaries::Outcome {
+                read: Some(Ok("Invoice from ACME".into())),
+                summary: Some(Ok(blossom_semantic::Summary {
+                    text: "An invoice from ACME.".into(),
+                    tags: Vec::new(),
+                })),
+            },
+        ));
+        let c = a.capture.as_mut().unwrap();
+        assert!(c.summary.is_none());
+        assert_eq!(
+            c.entry(),
+            "* Scan 1\n:PROPERTIES:\n:SHA256: abc\n:END:\nAn invoice from ACME.\n"
+        );
+        assert!(c.undo(false));
+        assert!(c.entry().contains(note));
+        // Nothing readable: the note stays and the line says what to do.
+        let _ = a.update(prepared());
+        let id = a.capture.as_ref().unwrap().summary.as_ref().unwrap().id;
+        let _ = a.update(Message::Summarised(
+            id,
+            crate::summaries::Outcome {
+                read: Some(Ok(String::new())),
+                summary: None,
+            },
+        ));
+        let c = a.capture.as_ref().unwrap();
+        assert!(c.entry().contains(note));
+        let line = c.summary.as_ref().unwrap().status(Instant::now());
+        assert!(
+            line.starts_with(
+                "No readable English text in the scan. For other languages, install Tesseract"
+            ),
+            "{line}"
+        );
+        // Off: no job at all.
+        a.config.import.ocr = Some("off".into());
+        let _ = a.update(prepared());
+        assert!(a.capture.as_ref().is_some_and(|c| c.summary.is_none()));
     }
 
     #[test]
@@ -7557,6 +7749,8 @@ mod tests {
                 kind: blossom_vault::ImportKind::Pdf,
                 text: String::new(),
                 problem: None,
+                sha256: String::new(),
+                scan: None,
                 written: vec!["attachments/docs/seeds.pdf".into()],
                 fields: vec![
                     ("%:subject".into(), "Seeds".into()),
@@ -7602,6 +7796,8 @@ mod tests {
                 kind: blossom_vault::ImportKind::Document,
                 text: "Beans and peas.".into(),
                 problem: None,
+                sha256: String::new(),
+                scan: None,
                 written: vec![],
                 fields: Vec::new(),
             }),
@@ -7654,6 +7850,8 @@ mod tests {
                     kind: blossom_vault::ImportKind::Email,
                     text: String::new(),
                     problem: None,
+                    sha256: String::new(),
+                    scan: None,
                     written: vec![format!("attachments/inbox/{name}")],
                     fields: Vec::new(),
                 }),

@@ -156,6 +156,23 @@ pub fn download_summary(
     fetch(&sources, &model.dir(data_dir), progress)
 }
 
+/// Downloads the built-in OCR models (S20 R13) into
+/// [`crate::ocr::ocr_dir`], like [`download`].
+///
+/// # Errors
+///
+/// As [`download`].
+pub fn download_ocr(
+    data_dir: &Path,
+    progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
+) -> Result<(), SemanticError> {
+    let sources: Vec<(&str, ModelFile)> = crate::ocr::OCR_FILES
+        .iter()
+        .map(|f| (crate::ocr::OCR_BASE, *f))
+        .collect();
+    fetch(&sources, &crate::ocr::ocr_dir(data_dir), progress)
+}
+
 /// Downloads each `(base, file)` from `base/<name>` into `dir`.
 fn fetch(
     sources: &[(&str, ModelFile)],

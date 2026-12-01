@@ -20,6 +20,7 @@ mod bert;
 #[cfg(feature = "builtin-model")]
 mod download;
 mod model;
+pub mod ocr;
 mod server;
 mod store;
 #[cfg(feature = "builtin-model")]
@@ -35,7 +36,9 @@ use blossom_vault::config::SemanticConfig;
 #[cfg(feature = "builtin-model")]
 pub use bert::{BertEmbedder, MAX_TOKENS};
 #[cfg(feature = "builtin-model")]
-pub use download::{DownloadProgress, Step, download, download_summary, install_from};
+pub use download::{
+    DownloadProgress, Step, download, download_ocr, download_summary, install_from,
+};
 pub use model::{Model, ModelFile, Pooling};
 pub use server::{DEFAULT_MODEL, DEFAULT_URL, ServerEmbedder, ServerSettings};
 pub use store::{Hit, Progress, SyncReport, VectorStore};

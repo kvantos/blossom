@@ -145,6 +145,14 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 
 # For server: the environment variable holding an API key, if the server needs one.
 # api_key_env = "OPENAI_API_KEY"
+
+# Reading scanned pages and pictures: auto (Tesseract when installed, else the
+# built-in English engine, 12 MB downloaded once, CC BY-SA 4.0), builtin,
+# tesseract or off.
+# ocr = "auto"
+
+# Tesseract's languages. Default: every language installed for it.
+# languages = ["eng", "rus"]
 "#;
 
 /// A value to write.

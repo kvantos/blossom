@@ -1,5 +1,6 @@
 //! Summaries for `blsm import` (S20 R9, R15): the same models and
 //! settings as the app's, downloaded on first use with progress on stderr.
+//! Scans are read first (R13).
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -123,4 +124,72 @@ fn download(
     });
     meter.finish();
     Ok(result?)
+}
+
+/// The engine that reads scans, as `[import] ocr` says; `None` (with a
+/// warning when it can't be used) for none.
+pub fn scan_reader(config: &Config) -> Option<blossom_semantic::ocr::OcrEngine> {
+    use blossom_semantic::ocr::OcrChoice;
+    match OcrChoice::from_config(&config.import).and_then(|c| c.engine(&config.import)) {
+        Ok(engine) => engine,
+        Err(e) => {
+            eprintln!("blsm: scans won't be read: {e}");
+            None
+        }
+    }
+}
+
+/// The text read from `pages` of `bytes` with `engine`, page by page with
+/// progress on stderr; kept in `cache` for search (S20 R7).
+///
+/// # Errors
+///
+/// Why nothing could be read.
+pub fn read_scan(
+    engine: &blossom_semantic::ocr::OcrEngine,
+    pages: &blossom_vault::ScanPages,
+    bytes: &[u8],
+    cache: &std::path::Path,
+) -> Result<String, String> {
+    use blossom_semantic::ocr::{OCR_LICENCE, OcrProgress, ocr_download_mb};
+    let data_dir = config::data_dir().unwrap_or_default();
+    let mut meter = crate::semantic::Meter::new();
+    let mut told = false;
+    let text = blossom_semantic::ocr::read_scan(engine, &data_dir, bytes, pages, &mut |p| {
+        match p {
+            OcrProgress::Downloading(done, _) => {
+                if !told {
+                    told = true;
+                    eprintln!(
+                        "blsm: downloading the text-reading model ({} MB, only once; licence: {})",
+                        ocr_download_mb(),
+                        OCR_LICENCE.0
+                    );
+                }
+                meter.show(|| {
+                    format!(
+                        "blsm: downloaded {} of {} MB",
+                        done / 1_000_000,
+                        ocr_download_mb()
+                    )
+                });
+            }
+            OcrProgress::Page(n, total) => {
+                meter.show(|| format!("blsm: reading the scan, page {n} of {total}"));
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    meter.finish();
+    let text = text?;
+    if !text.is_empty()
+        && let Some(dir) = cache.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+    {
+        let tmp = cache.with_extension("tmp");
+        if std::fs::write(&tmp, &text).is_ok() {
+            let _ = std::fs::rename(&tmp, cache);
+        }
+    }
+    Ok(text)
 }

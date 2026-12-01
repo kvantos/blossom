@@ -24,6 +24,8 @@ pub enum Problem {
     Locked,
     /// Its pages are pictures (a scan) and need OCR.
     Scanned,
+    /// It is a picture, and its text needs OCR (S20 R13).
+    Picture,
     /// Longer than [`MAX_PAGES`]: only the first pages were read.
     TooLong,
     /// A `.doc` file, and none of antiword, catdoc or `LibreOffice` is
@@ -41,6 +43,7 @@ impl Problem {
             Problem::Broken => "No summary: the file couldn't be read.",
             Problem::Locked => "No summary: the file is locked with a password.",
             Problem::Scanned => "No summary: the pages are scanned pictures with no text.",
+            Problem::Picture => "No summary: it is a picture with no text.",
             Problem::TooLong => "Only the first 500 pages were read.",
             Problem::NeedsDocTool => {
                 "No summary: install antiword, catdoc or LibreOffice to read .doc files."

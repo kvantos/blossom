@@ -461,6 +461,7 @@ pub(crate) mod tests {
 
     /// The summary test set (S20 design): a title, a document, and words of
     /// which a good summary names at least one.
+    #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // real-model tests
     pub(crate) const SET: &[(&str, &str, &[&str])] = &[
         (
             "Invoice 2026-114",
@@ -547,6 +548,7 @@ pub(crate) mod tests {
     ];
 
     /// A long document: past what the model reads.
+    #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // real-model tests
     const LONG: &str = "Garden diary, 2026 season.\n\n\
         March. The greenhouse was cleaned and the beds dug over. Seeds sown indoors: \
         tomatoes (Sungold, Black Krim, San Marzano), peppers and basil. The early \

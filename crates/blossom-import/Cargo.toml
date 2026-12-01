@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 chrono = { workspace = true, features = ["clock"] }
+fax.workspace = true
+image.workspace = true
 lopdf.workspace = true
 mail-parser.workspace = true
 quick-xml.workspace = true

@@ -115,6 +115,9 @@ enum Command {
         /// No summary: the link and title only.
         #[arg(long)]
         no_summary: bool,
+        /// Don't read scans and pictures (OCR).
+        #[arg(long)]
+        no_ocr: bool,
     },
     /// Move a heading (`FILE:LINE`, any line of its section) to its archive location.
     Archive {
@@ -305,7 +308,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             file,
             template,
             no_summary,
-        } => import(&mut s, &files, file, template.as_deref(), no_summary),
+            no_ocr,
+        } => import(
+            &mut s,
+            &files,
+            file,
+            template.as_deref(),
+            (!no_summary, !no_ocr),
+        ),
         Command::Archive { at } => {
             let h = heading_at(&s.vault, &at)?;
             let out = s
@@ -368,7 +378,7 @@ fn import(
     files: &[std::path::PathBuf],
     file: Option<String>,
     template: Option<&str>,
-    no_summary: bool,
+    (summaries, ocr): (bool, bool),
 ) -> Result<(), Box<dyn Error>> {
     use blossom_core::capture::Target;
     use blossom_vault::ops::OpError;
@@ -391,10 +401,15 @@ fn import(
     {
         return Err(fail(format!("{path}: import target must be an .org file")));
     }
-    let mut writer = if no_summary {
-        None
-    } else {
+    let mut writer = if summaries {
         summary::Writer::new(&s.config, &s.index)?
+    } else {
+        None
+    };
+    let reader = if ocr {
+        summary::scan_reader(&s.config)
+    } else {
+        None
     };
     for f in files {
         let shown = f.display();
@@ -427,9 +442,25 @@ fn import(
             ),
             None => (p.entry.clone(), Target::Bottom),
         };
+        let mut text = p.text.trim().to_string();
+        let mut entry = entry;
+        if let (Some(engine), Some(pages)) = (&reader, &p.scan) {
+            let cache = s.index_dir.join("text").join(format!("{}.txt", p.sha256));
+            match summary::read_scan(engine, pages, &bytes, &cache) {
+                Ok(t) if !t.is_empty() => {
+                    entry = blossom_vault::without_scan_note(&entry);
+                    if !text.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str(&t);
+                }
+                Ok(_) => eprintln!("blsm: {shown}: no readable text in the scan"),
+                Err(e) => eprintln!("blsm: {shown}: the scan wasn't read: {e}"),
+            }
+        }
         let summary = match writer.as_mut() {
-            Some(w) if !p.text.trim().is_empty() => w
-                .summarise(&p.title, &p.text)
+            Some(w) if !text.is_empty() => w
+                .summarise(&p.title, &text)
                 .inspect_err(|e| eprintln!("blsm: {shown}: no summary: {e}"))
                 .ok(),
             _ => None,
