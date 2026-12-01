@@ -75,6 +75,7 @@ impl Section {
                 "import",
                 &[
                     "summary",
+                    "template",
                     "server",
                     "server_model",
                     "api_key_env",

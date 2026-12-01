@@ -137,14 +137,14 @@ fn embed_all(
 }
 
 /// A progress line on stderr, redrawn in place, only on a terminal.
-struct Meter {
+pub(crate) struct Meter {
     tty: bool,
     last: Option<Instant>,
     shown: bool,
 }
 
 impl Meter {
-    fn new() -> Meter {
+    pub(crate) fn new() -> Meter {
         Meter {
             tty: std::io::stderr().is_terminal(),
             last: None,
@@ -153,7 +153,7 @@ impl Meter {
     }
 
     /// Redraws with `line()`, at most five times a second.
-    fn show(&mut self, line: impl FnOnce() -> String) {
+    pub(crate) fn show(&mut self, line: impl FnOnce() -> String) {
         if !self.tty
             || self
                 .last
@@ -169,7 +169,7 @@ impl Meter {
     }
 
     /// Clears the line.
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         if self.shown {
             self.shown = false;
             let mut err = std::io::stderr().lock();

@@ -72,6 +72,30 @@ Bring an email, PDF or office document into your notes. The original is kept in 
   - A job carries the entry's title and text, the vault's tags (most used first), and a cancel flag. Saving or discarding the entry sets the flag.
   - The first import that needs a model that isn't downloaded starts the download. The line above the entry then shows *"Downloading the summary model: 120 of 1933 MB"*, and summarising starts when the download ends.
   - Nothing runs when summaries are Off, or when the file gave no text (the note already says why). A failure shows *"No summary: …"* on that line and in the log.
+- **Import templates (R10).** With no setting, the built-in Import template is the entry described in R1/R2 (built in code, as now). `[import] template = "i"` names a capture template (by key) to use instead, e.g.:
+  ```toml
+  [[capture]]
+  key = "i"
+  name = "Import"
+  file = "inbox.org"
+  target = "heading"
+  heading = "Imported"
+  template = "* %:subject\n%(summary)\n\nFrom %:from on %:date; the original: %a\n%(body)"
+  ```
+  - Placeholders:
+    - `%:from` and `%:to`: an email's people.
+    - `%:subject`: the email's subject or the document's title.
+    - `%:date`: the email's date, else the import time, as an inactive timestamp.
+    - `%:file`: the original's file name.
+    - `%a`: a link to the stored original, named after it.
+    - `%(body)`: an email's converted body and its attachment links. For a document it is empty, or the note on why there is no summary (R2, R14).
+    - `%(summary)`: where the summary goes.
+    - The usual placeholders (`%U`, `%^{prompt}`, `%?`, …) work too.
+  - The property drawer (`SOURCE`, `SHA256`, `IMPORTED`, an email's `FROM`/`TO`/`DATE`/`MESSAGE_ID`) is always added to the template's first heading, so de-duplication (R4) keeps working.
+  - The entry goes to the template's file and place. The copies go to that file's attachments folder.
+  - `%(summary)` stays in the entry as written until the summary replaces it. Saving before then removes it, along with a line left empty. A template without `%(summary)` gets the summary under the drawer, like the built-in one. Tags always go on the first heading.
+  - A `template` that names no capture template is a settings problem, reported like other settings problems. Imports then use the built-in template.
+  - `blsm import -t KEY` uses that template. `blsm import` also writes summaries, the same way, unless `--no-summary` is given. Its first run downloads the model and shows progress on stderr, like `search --semantic`.
 - **Tags without a model:** for R5 the vault's tags are also ranked by meaning against the text with the search model already in use. That keeps tags consistent even when the summary model is off.
 - **Search (R7):** `blossom-index` gets an `attachment_text` field for the importing heading. The extracted text is cached as `<index dir>/text/<sha256>.txt`.
 - Config `[import]`: `summary = "english" | "english-better" | "multilingual" | "multilingual-better" | "server" | "off"`, `ocr = "auto" | "builtin" | "tesseract" | "off"`, `languages = ["eng", "rus"]`. Defaults need none of it.
@@ -92,8 +116,8 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - [x] Agree the open questions; the user approves new dependencies (`mail-parser`, `lopdf`, `ocrs`/`rten`, maybe `html5ever`). *(`html5ever` wasn't needed: a forgiving tag scanner does.)*
 - [x] `blossom-import` crate: email reader (`mail-parser` 1.0 with `full_encoding`) + HTML→Org (`html.rs`); tests on an Outlook-shaped fixture. *Still wanted: a few real Outlook exports from the user, scrubbed, as fixtures.* → R1, R16
 - [x] DOCX/ODT/PDF text and title (`blossom_import::document`); `.rtf` through pandoc, `.doc` through antiword, catdoc or LibreOffice (`blossom_vault::convert`, 60 s limit, private temp folder); a note says what to install; tests `a_docx`, `an_odt`, `a_pdf`, `a_document_is_named_after_its_own_title` → R2, R3, R12, R14
-- [x] Import operation (`blossom_vault::import`: `prepare_import`, `find_import`, `discard_import`): copy named after the title, SHA-256, de-dupe, entry, an email's attachments beside it; `blsm import FILE… [-f FILE]` (no `-t`/`--no-summary` yet: they come with R10 and R15) → R4, R9
-- [ ] Capture template placeholders and the built-in Import template → R10
+- [x] Import operation (`blossom_vault::import`: `prepare_import`, `find_import`, `discard_import`): copy named after the title, SHA-256, de-dupe, entry, an email's attachments beside it; `blsm import FILE… [-f FILE]` (`-t` and `--no-summary` came with R10) → R4, R9
+- [x] Capture template placeholders (`capture::Context::fields`) and the Import template: `[import] template = KEY`, else the built-in entry; the drawer always added (`Prepared::with_template`); `%(summary)` filled or removed; `blsm import -t KEY`, summaries in `blsm` and `--no-summary`; tests `expands_fields`, `an_import_template_gets_the_placeholders_and_the_drawer`, `an_import_uses_the_import_template`, `import_with_a_template_and_a_summary` → R9, R10
 - [x] App: the drop banner (Attach to this note / Import as a note / Cancel; with no note open a drop imports), **Import…** in the sidebar and Ctrl+Shift+I / ⌘I, one capture per file in turn, Discard removes the copies, an already-imported file opens its note (test `a_dropped_file_is_imported_through_capture`) → R8
 - [x] Background summary in the capture editor: the app's summary thread (`summaries.rs`, model kept for 5 idle minutes), a status line above the entry, the first import downloads the model, the summary goes in as one undoable step (`blossom_import::with_summary`), saving or discarding stops it; tests `a_summary_goes_under_the_drawer`, `an_import_gets_its_summary_in_the_background`, `an_import_waits_for_the_summary_model`, and `a_real_summary_through_the_thread` (with `BLOSSOM_SUMMARY_DATA`) → R11
 - [x] Summary model: download, load, prompt, tags; Server and Off (`blossom_semantic::summary`, `summarise`); Settings → Import with each model's licence, download with progress and Cancel, server fields, Reset; `[import]` in the settings file's template; test `the_settings_panel_writes_import_choices`, screenshot `settings-import` → R5, R6, R15
@@ -103,7 +127,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - [ ] Page and OCR time limits, DOCX fuzzing, README section → R16
 
 ## As built (stage 1, 2026-11-30)
-- The import goes to the inbox (config `inbox`), at the bottom; the capture editor shows *"Imported, goes to the bottom of inbox.org"* and doesn't offer other files or templates, as the copies sit in that file's attachments folder and its links are relative to it.
+- The import goes to the inbox (config `inbox`), at the bottom, or to the Import template's file and place (R10). The capture editor doesn't offer other files or templates, as the copies sit in that file's attachments folder and its links are relative to it.
 - The key is Ctrl+Shift+I on Linux (plain Ctrl keys belong to the editor, as for the other app keys) and ⌘I on macOS.
 - Email bodies: the HTML part when there is one, else the text part. Pictures referenced from the body (`cid:` logos, signatures) aren't kept as attachments; a forwarded email is kept as `<subject>.eml`.
 - Documents and other files are copied and get a heading with their file name and the source properties; their summaries and tags are stage 2.

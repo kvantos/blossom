@@ -116,6 +116,9 @@ pub struct AppearanceConfig {
 pub struct ImportConfig {
     /// `smollm3` (default), `lfm2`, `server` or `off`.
     pub summary: Option<String>,
+    /// The key of the capture template imports use (S20 R10); default:
+    /// the built-in Import entry, at the bottom of the inbox.
+    pub template: Option<String>,
     /// For `server`: an OpenAI-compatible API base, default
     /// `http://localhost:11434/v1` (Ollama).
     pub server: Option<String>,
@@ -201,6 +204,24 @@ pub struct Template {
 }
 
 impl Config {
+    /// The capture template imports use (S20 R10): `None` for the
+    /// built-in one.
+    ///
+    /// # Errors
+    ///
+    /// When `[import] template` names no capture template.
+    pub fn import_template(&self) -> Result<Option<Template>, String> {
+        let Some(key) = self.import.template.as_deref().map(str::trim) else {
+            return Ok(None);
+        };
+        let templates = self.templates()?;
+        templates
+            .into_iter()
+            .find(|t| t.key == key)
+            .map(Some)
+            .ok_or_else(|| format!("[import] template: no capture template has the key {key:?}"))
+    }
+
     /// The configured TODO keywords, or the default.
     #[must_use]
     pub fn keywords(&self) -> blossom_core::Keywords {

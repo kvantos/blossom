@@ -5,6 +5,7 @@
 
 mod output;
 mod semantic;
+mod summary;
 
 use std::error::Error;
 use std::fmt;
@@ -103,9 +104,17 @@ enum Command {
         /// The files to import.
         #[arg(required = true)]
         files: Vec<std::path::PathBuf>,
-        /// Vault-relative file to add to (default: `inbox` in the config, else inbox.org).
+        /// Vault-relative file to add to (default: the Import template's
+        /// file, else `inbox` in the config, else inbox.org).
         #[arg(long, short)]
         file: Option<String>,
+        /// The capture template to use, by key (default: `[import]
+        /// template`, else the built-in entry).
+        #[arg(long, short)]
+        template: Option<String>,
+        /// No summary: the link and title only.
+        #[arg(long)]
+        no_summary: bool,
     },
     /// Move a heading (`FILE:LINE`, any line of its section) to its archive location.
     Archive {
@@ -291,7 +300,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             }
             capture(&mut s, &title.join(" "), file, keyword, body)
         }
-        Command::Import { files, file } => import(&mut s, &files, file),
+        Command::Import {
+            files,
+            file,
+            template,
+            no_summary,
+        } => import(&mut s, &files, file, template.as_deref(), no_summary),
         Command::Archive { at } => {
             let h = heading_at(&s.vault, &at)?;
             let out = s
@@ -346,22 +360,42 @@ impl From<WriteError> for CaptureError {
 /// The largest file imported (S20 R16).
 const IMPORT_LIMIT: u64 = 100 * 1024 * 1024;
 
-/// `blsm import`: each file stored and filed at the bottom of `file`; one
-/// imported before is reported and skipped (S20 R4, R9).
+/// `blsm import`: each file stored and filed, with its summary unless
+/// `no_summary`, at the bottom of `file` or where the Import template says;
+/// one imported before is reported and skipped (S20 R4, R9, R10).
 fn import(
     s: &mut Session,
     files: &[std::path::PathBuf],
     file: Option<String>,
+    template: Option<&str>,
+    no_summary: bool,
 ) -> Result<(), Box<dyn Error>> {
     use blossom_core::capture::Target;
     use blossom_vault::ops::OpError;
-    let path = file.unwrap_or_else(|| s.config.inbox());
+    let template = match template {
+        Some(key) => Some(
+            s.config
+                .templates()?
+                .into_iter()
+                .find(|t| t.key == key)
+                .ok_or_else(|| fail(format!("no capture template has the key {key:?}")))?,
+        ),
+        None => s.config.import_template()?,
+    };
+    let path = file
+        .or_else(|| template.as_ref().map(|t| t.file.clone()))
+        .unwrap_or_else(|| s.config.inbox());
     if std::path::Path::new(&path)
         .extension()
         .is_none_or(|e| e != "org")
     {
         return Err(fail(format!("{path}: import target must be an .org file")));
     }
+    let mut writer = if no_summary {
+        None
+    } else {
+        summary::Writer::new(&s.config, &s.index)?
+    };
     for f in files {
         let shown = f.display();
         let size = std::fs::metadata(f)
@@ -375,22 +409,40 @@ fn import(
             .file_name()
             .map_or_else(|| "file".to_string(), |n| n.to_string_lossy().into_owned());
         let folder = s.config.attachments_folder().to_string();
-        match s
+        let p = match s
             .vault
             .prepare_import(&path, &folder, &name, &bytes, s.ctx.now)
         {
             Err(OpError::AlreadyImported { path: at, line, .. }) => {
                 eprintln!("blsm: {shown}: imported before, {at}:{}", line + 1);
+                continue;
             }
             Err(e) => return Err(e.into()),
-            Ok(p) => {
-                let out = s
-                    .vault
-                    .capture(&path, &Target::Bottom, &p.entry, s.ctx.now.date())
-                    .inspect_err(|_| s.vault.discard_import(&p.written))?;
-                output::moved(&out, s.json)?;
-            }
-        }
+            Ok(p) => p,
+        };
+        let (entry, target) = match &template {
+            Some(t) => (
+                p.with_template(&t.template, s.ctx.now).text,
+                t.target.clone(),
+            ),
+            None => (p.entry.clone(), Target::Bottom),
+        };
+        let summary = match writer.as_mut() {
+            Some(w) if !p.text.trim().is_empty() => w
+                .summarise(&p.title, &p.text)
+                .inspect_err(|e| eprintln!("blsm: {shown}: no summary: {e}"))
+                .ok(),
+            _ => None,
+        };
+        let entry = match summary {
+            Some(sum) => blossom_vault::with_summary(&entry, &sum.text, &sum.tags),
+            None => blossom_vault::without_summary_mark(&entry),
+        };
+        let out = s
+            .vault
+            .capture(&path, &target, &entry, s.ctx.now.date())
+            .inspect_err(|_| s.vault.discard_import(&p.written))?;
+        output::moved(&out, s.json)?;
     }
     s.index.sync(&s.vault)?;
     Ok(())

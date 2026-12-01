@@ -5,6 +5,8 @@
 
 use std::fmt::Write as _;
 
+use blossom_core::Timestamp;
+use blossom_core::capture::{self, Context, Expanded};
 use blossom_import::document::{self, Extracted, Problem};
 use blossom_import::{Kind, Source, email, file_stem};
 use chrono::NaiveDateTime;
@@ -30,6 +32,66 @@ pub struct Prepared {
     pub problem: Option<Problem>,
     /// The vault-relative paths of the files stored for it.
     pub written: Vec<String>,
+    /// An Import template's placeholders and their values (S20 R10):
+    /// `%:from`, `%:to`, `%:subject`, `%:date`, `%:file`, `%a`, `%(body)`.
+    pub fields: Vec<(String, String)>,
+}
+
+impl Prepared {
+    /// The entry from an Import template (S20 R10): `template` expanded
+    /// with the import's placeholders, and the built-in entry's property
+    /// drawer added to its first heading (a heading made of the first
+    /// line when it has none). `%(summary)` is left for the summary.
+    #[must_use]
+    pub fn with_template(&self, template: &str, now: NaiveDateTime) -> Expanded {
+        let ctx = Context {
+            now,
+            fields: self.fields.clone(),
+            ..Context::default()
+        };
+        let e = capture::expand(template, &ctx);
+        let mut block = String::from(":PROPERTIES:\n");
+        for p in drawer(&self.entry) {
+            block.push_str(p);
+            block.push('\n');
+        }
+        block.push_str(":END:");
+        let lines: Vec<&str> = e.text.split('\n').collect();
+        let at = lines.iter().position(|l| l.starts_with('*')).unwrap_or(0);
+        let head = lines[..=at].join("\n");
+        let tail = lines[at + 1..].join("\n");
+        let mut text = format!("{head}\n{block}");
+        if at + 1 < lines.len() {
+            text.push('\n');
+            text.push_str(&tail);
+        }
+        // A cursor below the heading line moves down past the drawer.
+        let cursor = if e.cursor > head.len() {
+            e.cursor + block.len() + 1
+        } else {
+            e.cursor
+        };
+        Expanded { text, cursor }
+    }
+}
+
+/// The property lines of `entry`'s first drawer.
+fn drawer(entry: &str) -> Vec<&str> {
+    entry
+        .lines()
+        .skip_while(|l| l.trim() != ":PROPERTIES:")
+        .skip(1)
+        .take_while(|l| l.trim() != ":END:")
+        .collect()
+}
+
+/// What the built-in entry has under its drawer: an email's body and
+/// attachment links, or a note on why there is no summary.
+fn under_drawer(entry: &str) -> String {
+    match entry.find("\n:END:\n") {
+        Some(at) => entry[at + "\n:END:\n".len()..].to_string(),
+        None => String::new(),
+    }
 }
 
 /// Where a file was imported before.
@@ -143,6 +205,7 @@ impl Vault {
                 sha256: sha.clone(),
                 imported: now,
             };
+            let original = format!("[[file:{}][{}]]", source.link, name.replace(['[', ']'], ""));
             let entry = match &mail {
                 Some(m) => {
                     let mut links = Vec::new();
@@ -155,17 +218,32 @@ impl Vault {
                 }
                 None => blossom_import::file_entry(&title, &source, doc.problem.map(Problem::note)),
             };
-            Ok::<String, crate::WriteError>(entry)
+            Ok::<(String, String), crate::WriteError>((entry, original))
         })();
         match result {
-            Ok(entry) => Ok(Prepared {
-                entry,
-                title,
-                kind,
-                text: mail.map_or(doc.text, |m| m.body),
-                problem: doc.problem,
-                written,
-            }),
+            Ok((entry, original)) => {
+                let when = mail.as_ref().and_then(|m| m.date).unwrap_or(now);
+                let fields = [
+                    ("%:from", mail.as_ref().map_or("", |m| &m.from).to_string()),
+                    ("%:to", mail.as_ref().map_or("", |m| &m.to).to_string()),
+                    ("%:subject", title.clone()),
+                    ("%:date", Timestamp::inactive_at(when).format()),
+                    ("%:file", name.to_string()),
+                    ("%a", original),
+                    ("%(body)", under_drawer(&entry).trim_end().to_string()),
+                ]
+                .map(|(k, v)| (k.to_string(), v))
+                .to_vec();
+                Ok(Prepared {
+                    entry,
+                    title,
+                    kind,
+                    text: mail.map_or(doc.text, |m| m.body),
+                    problem: doc.problem,
+                    written,
+                    fields,
+                })
+            }
             Err(e) => {
                 self.discard_import(&written);
                 Err(OpError::Write(e))
@@ -253,6 +331,43 @@ Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\
 Content-Type: text/plain\r\n\r\nBeans and peas.\r\n--b\r\n\
 Content-Type: text/csv; name=list.csv\r\nContent-Disposition: attachment\r\n\r\n\
 beans,2\r\n--b--\r\n";
+
+    #[test]
+    fn an_import_template_gets_the_placeholders_and_the_drawer() {
+        // S20 R10.
+        let (_dir, v) = vault();
+        let p = v
+            .prepare_import("inbox.org", "attachments", "Seeds order.eml", EML, now())
+            .unwrap();
+        let e = p.with_template(
+            "* %:subject (from %:from)\n%?%(summary)\n\nOriginal: %a, %:file\n%(body)\n",
+            now(),
+        );
+        let drawer =
+            &p.entry[p.entry.find(":PROPERTIES:").unwrap()..=p.entry.find(":END:").unwrap() + 4];
+        assert!(
+            e.text.starts_with(&format!(
+                "* Seeds order (from Anna <anna@example.com>)\n{drawer}\n%(summary)\n\n\
+                 Original: [[file:attachments/inbox/seeds-order.eml][Seeds order.eml]], Seeds order.eml\n\
+                 Beans and peas."
+            )),
+            "{}",
+            e.text
+        );
+        assert!(
+            e.text
+                .contains("- [[file:attachments/inbox/list.csv][list.csv]]")
+        );
+        // The cursor (%?) is still just before the mark.
+        assert!(e.text[e.cursor..].starts_with("%(summary)"));
+        // No heading in the template: the first line gets the drawer.
+        let e = p.with_template("%:subject", now());
+        assert!(
+            e.text.starts_with("Seeds order\n:PROPERTIES:\n"),
+            "{}",
+            e.text
+        );
+    }
 
     #[test]
     fn an_email_is_stored_and_filed_once() {

@@ -125,6 +125,9 @@ pub struct Context {
     pub clipboard: String,
     /// For `%(id)`: made by the caller, as this crate is pure.
     pub id: String,
+    /// More placeholders and what they stand for, e.g. an import's
+    /// `%:from` or `%a` (S20 R10); the longest that matches wins.
+    pub fields: Vec<(String, String)>,
 }
 
 /// An expanded template.
@@ -177,8 +180,9 @@ pub fn prompts(template: &str) -> Vec<String> {
 
 /// Expands `template`: `%t` `%T` `%u` `%U` (active / inactive date, with time
 /// for the capitals), `%^{prompt}`, `%?` or `%cursor` (where the cursor goes),
-/// `%date` `%time` `%year` `%month` `%day`, `%clipboard`, `%(id)`, and `%%`
-/// for a percent sign. Anything else is kept as written.
+/// `%date` `%time` `%year` `%month` `%day`, `%clipboard`, `%(id)`, the
+/// context's own `fields`, and `%%` for a percent sign. Anything else is
+/// kept as written.
 #[must_use]
 pub fn expand(template: &str, ctx: &Context) -> Expanded {
     let date = ctx.now.date();
@@ -202,6 +206,16 @@ pub fn expand(template: &str, ctx: &Context) -> Expanded {
                 out.push_str(a);
             }
             rest = &rest[len..];
+            continue;
+        }
+        if let Some((k, v)) = ctx
+            .fields
+            .iter()
+            .filter(|(k, _)| rest.starts_with(k.as_str()))
+            .max_by_key(|(k, _)| k.len())
+        {
+            out.push_str(v);
+            rest = &rest[k.len()..];
             continue;
         }
         let Some(key) = KEYS.iter().find(|k| rest.starts_with(**k)) else {
@@ -584,12 +598,31 @@ mod tests {
     }
 
     #[test]
+    fn expands_fields() {
+        // S20 R10: an import's placeholders; unknown ones stay.
+        let ctx = Context {
+            fields: vec![
+                ("%:from".into(), "Tom".into()),
+                ("%:file".into(), "a.eml".into()),
+                ("%a".into(), "[[file:a.eml][a.eml]]".into()),
+            ],
+            ..Context::default()
+        };
+        let e = expand("* %:from %a\n%(summary)\n%:to %:file 100%%", &ctx);
+        assert_eq!(
+            e.text,
+            "* Tom [[file:a.eml][a.eml]]\n%(summary)\n%:to a.eml 100%"
+        );
+    }
+
+    #[test]
     fn expands_placeholders() {
         let ctx = Context {
             now: now(),
             answers: vec![("Title".into(), "Buy milk".into())],
             clipboard: "clip".into(),
             id: "abc".into(),
+            fields: Vec::new(),
         };
         let e = expand(
             "* TODO %^{Title} %^{Other}\n%U %t %T %u\n%?%date %time %year %month %day %clipboard %(id) 50%% %x %cursor",

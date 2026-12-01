@@ -141,9 +141,13 @@ pub fn file_entry(title: &str, source: &Source, note: Option<&str>) -> String {
     out
 }
 
-/// `entry` with a summary (S20 R11): `summary` as a paragraph after the
+/// Where an Import template puts the summary (S20 R10).
+pub const SUMMARY_MARK: &str = "%(summary)";
+
+/// `entry` with a summary (S20 R11): `summary` in place of
+/// [`SUMMARY_MARK`] when the entry has it, else as a paragraph after the
 /// first heading's property drawer (or its heading line, when the drawer
-/// was removed), and `tags` added to that heading's own. Left as it is
+/// was removed); `tags` are added to that heading's own. Left as it is
 /// when it has no heading.
 #[must_use]
 pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
@@ -152,6 +156,11 @@ pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
         return entry.to_string();
     };
     lines[h] = with_tags(&lines[h], tags);
+    if entry.contains(SUMMARY_MARK) {
+        let mut out = lines.join("\n").replacen(SUMMARY_MARK, summary.trim(), 1);
+        out.push('\n');
+        return out;
+    }
     let mut at = h + 1;
     if lines.get(at).is_some_and(|l| l.trim() == ":PROPERTIES:")
         && let Some(end) = lines[at..].iter().position(|l| l.trim() == ":END:")
@@ -169,6 +178,24 @@ pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
     }
     let mut out = lines.join("\n");
     out.push('\n');
+    out
+}
+
+/// `entry` without [`SUMMARY_MARK`]s, when it is saved before its summary
+/// came: a line that held only the mark goes too.
+#[must_use]
+pub fn without_summary_mark(entry: &str) -> String {
+    if !entry.contains(SUMMARY_MARK) {
+        return entry.to_string();
+    }
+    let mut out = String::new();
+    for line in entry.split_inclusive('\n') {
+        let kept = line.replace(SUMMARY_MARK, "");
+        if kept.trim().is_empty() && !line.trim().is_empty() {
+            continue;
+        }
+        out.push_str(&kept);
+    }
     out
 }
 
@@ -243,6 +270,21 @@ mod tests {
         assert_eq!(
             with_summary(edited, "A seed order.", &[]),
             "#+title: x\n* Seeds\nA seed order.\n\nMy own words.\n"
+        );
+        // An Import template's mark: the summary goes there.
+        let marked = "* Seeds\n:PROPERTIES:\n:END:\n%(summary)\n\nFrom Tom\n";
+        assert_eq!(
+            with_summary(marked, "A seed order.", &tags),
+            "* Seeds :finance:work:\n:PROPERTIES:\n:END:\nA seed order.\n\nFrom Tom\n"
+        );
+        // Saved before it came: the mark goes, and its empty line.
+        assert_eq!(
+            without_summary_mark(marked),
+            "* Seeds\n:PROPERTIES:\n:END:\n\nFrom Tom\n"
+        );
+        assert_eq!(
+            without_summary_mark("* A\nSee %(summary) here\n"),
+            "* A\nSee  here\n"
         );
         // No heading: nothing to do.
         assert_eq!(with_summary("just text\n", "S.", &tags), "just text\n");

@@ -470,3 +470,87 @@ fn semantic_search_explains_problems() {
         "{err}"
     );
 }
+
+/// A chat server answering every request with `answer` (S20 R15); runs
+/// until the test ends.
+fn chat_server(answer: &'static str) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            let json = serde_json::json!({
+                "choices": [{ "message": { "role": "assistant", "content": answer } }]
+            })
+            .to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                json.len()
+            )
+            .unwrap();
+        }
+    });
+    url
+}
+
+const EML: &str = "From: Anna <anna@example.com>\r\nTo: me@example.com\r\n\
+Subject: Seeds order\r\nDate: Mon, 23 Nov 2026 09:00:00 +0000\r\n\
+Content-Type: text/plain\r\n\r\nBeans and peas, please.\r\n";
+
+#[test]
+fn import_with_a_template_and_a_summary() {
+    // S20 R9, R10, R15: -t, a summary from the server, --no-summary.
+    let config = format!(
+        "[import]\nsummary = \"server\"\nserver = \"{}\"\n\
+         [[capture]]\nkey = \"i\"\nfile = \"docs.org\"\ntarget = \"heading\"\nheading = \"Imported\"\n\
+         template = \"* %:subject\\n%(summary)\\nFrom %:from: %a\"\n",
+        chat_server("Summary: Anna orders beans and peas.\nTags: garden, seeds")
+    );
+    let env = Env::new(&[("docs.org", "* Imported\n")], &config);
+    let mail = env.dir.path().join("seeds.eml");
+    fs::write(&mail, EML).unwrap();
+    env.ok(&["import", "-t", "i", mail.to_str().unwrap()]);
+    let docs = fs::read_to_string(env.vault().join("docs.org")).unwrap();
+    assert!(
+        docs.starts_with("* Imported\n** Seeds order :garden:seeds:\n:PROPERTIES:\n:FROM: Anna"),
+        "{docs}"
+    );
+    assert!(
+        docs.contains(
+            ":END:\nAnna orders beans and peas.\n\
+             From Anna <anna@example.com>: [[file:attachments/docs/seeds-order.eml][seeds.eml]]"
+        ),
+        "{docs}"
+    );
+    // The built-in entry, without a summary, in the inbox.
+    let other = env.dir.path().join("other.eml");
+    fs::write(&other, EML.replace("Seeds order", "Other order")).unwrap();
+    env.ok(&["import", "--no-summary", other.to_str().unwrap()]);
+    let inbox = fs::read_to_string(env.vault().join("inbox.org")).unwrap();
+    assert!(
+        inbox.starts_with("* Other order\n:PROPERTIES:\n"),
+        "{inbox}"
+    );
+    assert!(
+        inbox.contains(":END:\nBeans and peas, please.\n"),
+        "{inbox}"
+    );
+    let unknown = env.run(&["import", "-t", "zz", other.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("no capture template has the key"));
+}

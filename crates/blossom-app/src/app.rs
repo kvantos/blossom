@@ -1063,12 +1063,30 @@ impl App {
     /// its summary (R11).
     fn capture_import(&mut self, file: &str, prepared: &blossom_vault::Prepared) -> Task<Message> {
         let now = chrono::Local::now().naive_local();
+        // The Import template, when there is one and the entry is for its
+        // file (S20 R10).
+        let template = self.config.import_template().ok().flatten().and_then(|t| {
+            let i = self
+                .template
+                .templates
+                .iter()
+                .position(|o| o.key == t.key)?;
+            (t.file == file).then_some((i, t))
+        });
+        let entry = template.as_ref().map_or_else(
+            || blossom_core::capture::Expanded {
+                text: prepared.entry.clone(),
+                cursor: 0,
+            },
+            |(_, t)| prepared.with_template(&t.template, now),
+        );
         self.capture = Some(CaptureEditor::imported(
             &self.template.templates,
             now,
             file,
-            &prepared.entry,
+            (&entry.text, entry.cursor),
             prepared.written.clone(),
+            template.map(|(i, _)| i),
         ));
         self.awaiting = Awaiting::Nothing;
         let summary = self.start_summary(&prepared.title, &prepared.text);
@@ -3596,7 +3614,14 @@ impl App {
         let Some(source) = self.imports.queue.pop_front() else {
             return;
         };
-        let file = self.config.inbox();
+        let file = match self.config.import_template() {
+            Ok(Some(t)) => t.file,
+            Ok(None) => self.config.inbox(),
+            Err(e) => {
+                self.say(config_problem(&e));
+                self.config.inbox()
+            }
+        };
         self.send(Request::PrepareImport { file, source });
     }
 
@@ -3605,13 +3630,15 @@ impl App {
         let Some(t) = self.template.templates.get(p.template) else {
             return;
         };
-        let entry = p.entry();
+        // An Import template's summary mark, when no summary came (S20 R10).
+        let entry = blossom_vault::without_summary_mark(&p.entry());
         if entry.trim().is_empty() {
             self.say("Nothing to capture");
             return;
         }
-        // An import goes to the bottom of its file (S20 R8).
-        let target = if p.import.is_some() {
+        // An import goes to the bottom of its file (S20 R8), or where its
+        // template says (R10).
+        let target = if p.import.is_some() && !p.import_template {
             blossom_core::capture::Target::Bottom
         } else {
             t.target.clone()
@@ -7428,6 +7455,7 @@ mod tests {
                     text: text.into(),
                     problem: None,
                     written: vec!["attachments/inbox/invoice-7.pdf".into()],
+                    fields: Vec::new(),
                 }),
             })
         };
@@ -7496,6 +7524,69 @@ mod tests {
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     }
 
+    #[test]
+    fn an_import_uses_the_import_template() {
+        // S20 R10: the template's file and place, its placeholders, the
+        // drawer always; the summary mark goes when saved without one.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[import]\ntemplate = \"i\"\nsummary = \"off\"\n\
+             [[capture]]\nkey = \"i\"\nname = \"Import\"\nfile = \"docs.org\"\n\
+             target = \"heading\"\nheading = \"Imported\"\ntemplate = \"* %:subject\\n%(summary)\\nOriginal: %a%?\\n\"\n",
+        )
+        .unwrap();
+        a.config = Config::load(&path).unwrap();
+        a.template.templates = a.config.templates().unwrap();
+        let _ = sent.take();
+        let _ = a.update(Message::Dropped(PathBuf::from("/in/seeds.pdf")));
+        let _ = a.update(Message::DropChoose(false));
+        assert!(sent.take().iter().any(|r| matches!(
+            r,
+            Request::PrepareImport { file, .. } if file == "docs.org"
+        )));
+        let _ = a.update(Message::Worker(Event::Prepared {
+            file: "docs.org".into(),
+            prepared: Arc::new(blossom_vault::Prepared {
+                entry: "* Seeds\n:PROPERTIES:\n:SHA256: x\n:END:\n".into(),
+                title: "Seeds".into(),
+                kind: blossom_vault::ImportKind::Pdf,
+                text: String::new(),
+                problem: None,
+                written: vec!["attachments/docs/seeds.pdf".into()],
+                fields: vec![
+                    ("%:subject".into(), "Seeds".into()),
+                    (
+                        "%a".into(),
+                        "[[file:attachments/docs/seeds.pdf][seeds.pdf]]".into(),
+                    ),
+                ],
+            }),
+        }));
+        let c = a.capture.as_ref().unwrap();
+        assert_eq!(
+            c.entry(),
+            "* Seeds\n:PROPERTIES:\n:SHA256: x\n:END:\n%(summary)\n\
+             Original: [[file:attachments/docs/seeds.pdf][seeds.pdf]]\n"
+        );
+        assert_eq!(c.content.cursor().position.line, 5, "at %?");
+        let _ = a.update(Message::CaptureSave);
+        assert!(sent.take().iter().any(|r| matches!(
+            r,
+            Request::Run(Op::Capture {
+                file,
+                target: blossom_core::capture::Target::Heading { .. },
+                entry,
+            }) if file == "docs.org"
+                && entry == "* Seeds\n:PROPERTIES:\n:SHA256: x\n:END:\n\
+                             Original: [[file:attachments/docs/seeds.pdf][seeds.pdf]]\n"
+        )));
+    }
+
     #[cfg(feature = "builtin-model")]
     #[test]
     fn an_import_waits_for_the_summary_model() {
@@ -7512,6 +7603,7 @@ mod tests {
                 text: "Beans and peas.".into(),
                 problem: None,
                 written: vec![],
+                fields: Vec::new(),
             }),
         }));
         assert!(a.summary_download.is_some(), "the download started");
@@ -7563,6 +7655,7 @@ mod tests {
                     text: String::new(),
                     problem: None,
                     written: vec![format!("attachments/inbox/{name}")],
+                    fields: Vec::new(),
                 }),
             })
         };

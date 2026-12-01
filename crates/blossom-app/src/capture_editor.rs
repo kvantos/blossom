@@ -104,6 +104,9 @@ pub struct CaptureEditor {
     pub import: Option<Vec<String>>,
     /// The imported file's summary, while it is being written (S20 R11).
     pub summary: Option<PendingSummary>,
+    /// An import made from the Import template, which says where it goes
+    /// (S20 R10), rather than the built-in entry.
+    pub import_template: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
     last_typing: Option<Instant>,
@@ -126,6 +129,7 @@ impl CaptureEditor {
             answers: Vec::new(),
             content: Content::new(),
             summary: None,
+            import_template: false,
             edited: false,
             now,
             discard_warned: false,
@@ -281,16 +285,29 @@ impl CaptureEditor {
     /// Capture opened on an imported file's `entry` for `file` (S20 R8);
     /// `written` are the files stored for it.
     #[must_use]
+    /// `template` is the Import template's index (S20 R10), whose place
+    /// the entry goes to; `None` for the built-in one (the bottom of the
+    /// file). `cursor` is a byte offset into `entry`.
     pub fn imported(
         templates: &[Template],
         now: NaiveDateTime,
         file: &str,
-        entry: &str,
+        (entry, cursor): (&str, usize),
         written: Vec<String>,
+        template: Option<usize>,
     ) -> CaptureEditor {
-        let mut c = CaptureEditor::new(templates, 0, now, None);
+        let mut c = CaptureEditor::new(templates, template.unwrap_or(0), now, None);
         c.file = file.to_string();
         c.content = Content::with_text(entry);
+        let before = &entry[..cursor.min(entry.len())];
+        c.content.move_to(Cursor {
+            position: Position {
+                line: before.matches('\n').count(),
+                column: before.len() - before.rfind('\n').map_or(0, |i| i + 1),
+            },
+            selection: None,
+        });
+        c.import_template = template.is_some();
         // Typed in, as far as Esc is concerned: discarding asks first.
         c.edited = true;
         c.import = Some(written);

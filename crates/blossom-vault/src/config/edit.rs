@@ -132,6 +132,11 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 # OpenAI-compatible server such as Ollama) or off (link and title only).
 # summary = "smollm3"
 
+# The key of a [[capture]] template to use for imports, with placeholders
+# %:from %:to %:subject %:date %:file %a %(summary) %(body). Default: a heading
+# with the summary, at the bottom of the inbox.
+# template = "i"
+
 # For server: the server's API address.
 # server = "http://localhost:11434/v1"
 
