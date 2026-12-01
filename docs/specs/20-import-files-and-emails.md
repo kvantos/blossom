@@ -21,7 +21,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - R8 Dropping a file on the window or using **Import…** (the sidebar and Ctrl/Cmd+I) asks "Attach to this note" or "Import as a note". Import opens the capture editor (S07 R2) on the filled-in entry, so you can edit it before saving. Dropping several files makes one entry each.
 - R9 `blsm import FILE… [-t TEMPLATE] [--no-summary]` does the same without the editor, through `blossom_vault::ops` (S07 R4).
 - R10 Capture templates get org-capture's link placeholders (`%:from`, `%:to`, `%:subject`, `%:date`, `%:file`) and Blossom's own `%a` (the link to the original), `%(summary)` and `%(body)`. A built-in **Import** template is used when there is none in the config.
-- R11 Summarising runs in the background and doesn't stop you from editing the entry. Until it's ready the entry shows *"Summarising… (12 s)"*, and you can save without a summary.
+- R11 Summarising runs in the background and doesn't stop you from editing the entry. Until it's ready, a line above the entry shows *"Summarising… (12 s)"* (not in the entry's text, so it doesn't get in the way of typing or undo), and you can save without a summary. When it's ready, the summary goes in as one undoable step: a paragraph under the property drawer (above an email's body), with the tags added to the heading.
 
 ### Tools
 - R12 Text from PDFs comes from a pure-Rust reader. Layout doesn't matter, only the text.
@@ -68,6 +68,10 @@ Bring an email, PDF or office document into your notes. The original is kept in 
   - **Server:** address and model fields with **Apply**, like Search's. Empty fields mean Ollama on this computer with `gemma3:4b`. An API key goes in `api_key_env` in the settings file.
   - **Off:** "Imports get their link and title only."
   - The OCR engine and Tesseract's languages are added here with R13.
+- **Background summaries (R11)** run on a thread of the app's own. It keeps the model loaded between imports and lets it go after 5 idle minutes, to give back its ~2 GB of memory.
+  - A job carries the entry's title and text, the vault's tags (most used first), and a cancel flag. Saving or discarding the entry sets the flag.
+  - The first import that needs a model that isn't downloaded starts the download. The line above the entry then shows *"Downloading the summary model: 120 of 1933 MB"*, and summarising starts when the download ends.
+  - Nothing runs when summaries are Off, or when the file gave no text (the note already says why). A failure shows *"No summary: …"* on that line and in the log.
 - **Tags without a model:** for R5 the vault's tags are also ranked by meaning against the text with the search model already in use. That keeps tags consistent even when the summary model is off.
 - **Search (R7):** `blossom-index` gets an `attachment_text` field for the importing heading. The extracted text is cached as `<index dir>/text/<sha256>.txt`.
 - Config `[import]`: `summary = "english" | "english-better" | "multilingual" | "multilingual-better" | "server" | "off"`, `ocr = "auto" | "builtin" | "tesseract" | "off"`, `languages = ["eng", "rus"]`. Defaults need none of it.
@@ -91,7 +95,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - [x] Import operation (`blossom_vault::import`: `prepare_import`, `find_import`, `discard_import`): copy named after the title, SHA-256, de-dupe, entry, an email's attachments beside it; `blsm import FILE… [-f FILE]` (no `-t`/`--no-summary` yet: they come with R10 and R15) → R4, R9
 - [ ] Capture template placeholders and the built-in Import template → R10
 - [x] App: the drop banner (Attach to this note / Import as a note / Cancel; with no note open a drop imports), **Import…** in the sidebar and Ctrl+Shift+I / ⌘I, one capture per file in turn, Discard removes the copies, an already-imported file opens its note (test `a_dropped_file_is_imported_through_capture`) → R8
-- [ ] Background summary in the capture editor → R11
+- [x] Background summary in the capture editor: the app's summary thread (`summaries.rs`, model kept for 5 idle minutes), a status line above the entry, the first import downloads the model, the summary goes in as one undoable step (`blossom_import::with_summary`), saving or discarding stops it; tests `a_summary_goes_under_the_drawer`, `an_import_gets_its_summary_in_the_background`, `an_import_waits_for_the_summary_model`, and `a_real_summary_through_the_thread` (with `BLOSSOM_SUMMARY_DATA`) → R11
 - [x] Summary model: download, load, prompt, tags; Server and Off (`blossom_semantic::summary`, `summarise`); Settings → Import with each model's licence, download with progress and Cancel, server fields, Reset; `[import]` in the settings file's template; test `the_settings_panel_writes_import_choices`, screenshot `settings-import` → R5, R6, R15
 - [ ] Attachment text in the index (words and meaning) → R7
 - [ ] OCR: built-in and tesseract; images from scanned PDFs → R13

@@ -141,6 +141,59 @@ pub fn file_entry(title: &str, source: &Source, note: Option<&str>) -> String {
     out
 }
 
+/// `entry` with a summary (S20 R11): `summary` as a paragraph after the
+/// first heading's property drawer (or its heading line, when the drawer
+/// was removed), and `tags` added to that heading's own. Left as it is
+/// when it has no heading.
+#[must_use]
+pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
+    let mut lines: Vec<String> = entry.lines().map(String::from).collect();
+    let Some(h) = lines.iter().position(|l| l.starts_with("* ")) else {
+        return entry.to_string();
+    };
+    lines[h] = with_tags(&lines[h], tags);
+    let mut at = h + 1;
+    if lines.get(at).is_some_and(|l| l.trim() == ":PROPERTIES:")
+        && let Some(end) = lines[at..].iter().position(|l| l.trim() == ":END:")
+    {
+        at += end + 1;
+    }
+    let summary = summary.trim();
+    if !summary.is_empty() {
+        let more = lines[at..].iter().any(|l| !l.trim().is_empty());
+        let mut add = vec![summary.to_string()];
+        if more {
+            add.push(String::new());
+        }
+        lines.splice(at..at, add);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// A heading line with `tags` added after its own, each once.
+fn with_tags(line: &str, tags: &[String]) -> String {
+    let line = line.trim_end();
+    let (title, own): (&str, Vec<&str>) = match line.rsplit_once(char::is_whitespace) {
+        Some((t, last)) if last.len() > 2 && last.starts_with(':') && last.ends_with(':') => {
+            (t.trim_end(), last.trim_matches(':').split(':').collect())
+        }
+        _ => (line, Vec::new()),
+    };
+    let mut all: Vec<&str> = own;
+    for t in tags {
+        if !t.is_empty() && !all.iter().any(|o| o.eq_ignore_ascii_case(t)) {
+            all.push(t);
+        }
+    }
+    if all.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title} :{}:", all.join(":"))
+    }
+}
+
 /// `* title` with a property drawer: `props`, then the source's.
 fn heading(title: &str, props: &[(&str, String)], source: &Source) -> String {
     let title = title.replace(['\n', '\r'], " ");
@@ -166,6 +219,33 @@ mod tests {
             .unwrap()
             .and_hms_opt(h, m, 0)
             .unwrap()
+    }
+
+    #[test]
+    fn a_summary_goes_under_the_drawer() {
+        // S20 R11, R6.
+        let tags: Vec<String> = ["finance", "work"].map(String::from).to_vec();
+        let entry = "* Invoice 7\n:PROPERTIES:\n:SOURCE: [[file:a.pdf]]\n:END:\n";
+        assert_eq!(
+            with_summary(entry, "An invoice for hosting.", &tags),
+            "* Invoice 7 :finance:work:\n:PROPERTIES:\n:SOURCE: [[file:a.pdf]]\n:END:\n\
+             An invoice for hosting.\n"
+        );
+        // An email: above its body; the heading's own tags stay first.
+        let email = "* Re: move :work:\n:PROPERTIES:\n:FROM: Tom\n:END:\nSaturday works.\n";
+        assert_eq!(
+            with_summary(email, "Tom agrees to Saturday.", &tags),
+            "* Re: move :work:finance:\n:PROPERTIES:\n:FROM: Tom\n:END:\n\
+             Tom agrees to Saturday.\n\nSaturday works.\n"
+        );
+        // Edited: text above the heading, the drawer gone.
+        let edited = "#+title: x\n* Seeds\nMy own words.\n";
+        assert_eq!(
+            with_summary(edited, "A seed order.", &[]),
+            "#+title: x\n* Seeds\nA seed order.\n\nMy own words.\n"
+        );
+        // No heading: nothing to do.
+        assert_eq!(with_summary("just text\n", "S.", &tags), "just text\n");
     }
 
     #[test]

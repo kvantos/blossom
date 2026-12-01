@@ -29,6 +29,52 @@ pub const EDITOR: &str = "capture-editor";
 /// One undo step: the text and cursor before a change.
 type Step = (String, Cursor);
 
+/// An import's summary being written in the background (S20 R11). When
+/// it goes (the entry saved, discarded or replaced), the job is stopped.
+#[derive(Debug)]
+pub struct PendingSummary {
+    /// Which job it is, to match its answer.
+    pub id: u64,
+    /// When it started (or the download it waits for ended).
+    pub since: Instant,
+    /// Tells the job to stop.
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Waiting for the model's download: the title and text to summarise.
+    pub waiting: Option<(String, String)>,
+    /// Why there is no summary, once it failed.
+    pub failed: Option<String>,
+    /// The model's download while waiting for it: MB done and in all.
+    pub download: Option<(u64, u64)>,
+}
+
+impl Drop for PendingSummary {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl PendingSummary {
+    /// The line above the entry.
+    pub fn status(&self, now: Instant) -> String {
+        if let Some(why) = &self.failed {
+            return format!("No summary: {why}");
+        }
+        if self.waiting.is_some() {
+            return match self.download {
+                Some((done, total)) => {
+                    format!("Downloading the summary model: {done} of {total} MB")
+                }
+                None => "Waiting for the summary model…".to_string(),
+            };
+        }
+        format!(
+            "Summarising… ({} s)",
+            now.saturating_duration_since(self.since).as_secs()
+        )
+    }
+}
+
 /// The entry being captured.
 pub struct CaptureEditor {
     /// Index into the templates.
@@ -56,6 +102,8 @@ pub struct CaptureEditor {
     /// again when it's discarded. It goes to the bottom of `file`, whose
     /// attachments folder holds them, so the file can't be changed.
     pub import: Option<Vec<String>>,
+    /// The imported file's summary, while it is being written (S20 R11).
+    pub summary: Option<PendingSummary>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     last_typing: Option<Instant>,
@@ -77,6 +125,7 @@ impl CaptureEditor {
             prompts: Vec::new(),
             answers: Vec::new(),
             content: Content::new(),
+            summary: None,
             edited: false,
             now,
             discard_warned: false,
@@ -192,6 +241,35 @@ impl CaptureEditor {
         self.content.move_to(cursor);
         self.last_typing = None;
         true
+    }
+
+    /// Puts `summary` into the entry as one undoable step (S20 R11); the
+    /// cursor stays on the line it was on.
+    pub fn add_summary(&mut self, summary: &blossom_semantic::Summary) {
+        let old = self.content.text();
+        let new = blossom_vault::with_summary(&old, &summary.text, &summary.tags);
+        if new == old {
+            return;
+        }
+        let added = new.lines().count().saturating_sub(old.lines().count());
+        // Lines from the first one that changed move down.
+        let first = old
+            .lines()
+            .zip(new.lines())
+            .position(|(a, b)| a != b)
+            .unwrap_or(0);
+        self.edit(Group::Single, |c| {
+            let mut cursor = c.cursor();
+            if cursor.position.line > first {
+                cursor.position.line += added;
+            }
+            *c = Content::with_text(&new);
+            c.move_to(Cursor {
+                position: cursor.position,
+                selection: None,
+            });
+            true
+        });
     }
 
     /// The entry text.
@@ -317,6 +395,9 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let font = fonts::named(settings.editor_font.as_deref(), Font::MONOSPACE);
     let mut parts: Vec<Element<'a, Message>> = vec![header(c, templates, files)];
+    if let Some(s) = &c.summary {
+        parts.push(text(s.status(Instant::now())).size(13).style(dim).into());
+    }
     if c.discard_warned {
         parts.push(
             text("Press Esc again to discard this entry, or keep typing.")

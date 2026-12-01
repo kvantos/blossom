@@ -39,6 +39,7 @@ mod settings_panel;
 mod shot;
 mod state;
 mod style;
+mod summaries;
 mod topbar;
 mod tree;
 mod worker;

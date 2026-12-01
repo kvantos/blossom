@@ -202,6 +202,10 @@ pub struct App {
     files_expanded: bool,
     /// The notes folder's tags, most used first (S14 R11).
     tags: Arc<Vec<(String, usize)>>,
+    /// The thread writing import summaries (S20 R11).
+    summaries: crate::summaries::Summaries,
+    /// The last summary job's id.
+    summary_jobs: u64,
     /// The open right-click menu (S19).
     menu: Option<ContextMenu>,
     /// Where the pointer last was, while over the lists (for menus).
@@ -422,6 +426,10 @@ pub enum Message {
     SearchInput(String),
     /// The "By meaning" switch changed.
     SearchMeaning(bool),
+    /// An import's summary is ready, or failed (S20 R11): the job's id.
+    Summarised(u64, Result<blossom_semantic::Summary, String>),
+    /// A second passed while a summary is being written.
+    SummaryTick,
     /// Download the model for search by meaning.
     DownloadModel,
     /// Stop that download.
@@ -588,6 +596,8 @@ impl App {
             log_resize: None,
             files_expanded: false,
             tags: Arc::new(Vec::new()),
+            summaries: crate::summaries::Summaries::default(),
+            summary_jobs: 0,
             menu: None,
             pointer_at: None,
             renaming: None,
@@ -1023,17 +1033,22 @@ impl App {
                 if let Some(d) = &mut self.summary_download {
                     (d.done, d.total) = (done, total);
                 }
+                if let Some(s) = self.capture.as_mut().and_then(|c| c.summary.as_mut()) {
+                    s.download = s.waiting.is_some().then_some((done, total));
+                }
             }
             ImportSetting::Downloaded(r) => {
                 let cancelled = self
                     .summary_download
                     .take()
                     .is_some_and(|d| d.cancel.load(std::sync::atomic::Ordering::Relaxed));
+                let task = self.summary_model_ready(r.as_ref().err());
                 match r {
                     Ok(name) => self.done(format!("Downloaded the {name} summary model")),
                     Err(_) if cancelled => self.say("Stopped the summary model's download"),
                     Err(e) => self.say(format!("Couldn't download the summary model: {e}")),
                 }
+                return task;
             }
             ImportSetting::OpenLink(url) => {
                 if let Err(e) = open_externally(url) {
@@ -1042,6 +1057,140 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Opens the capture editor on an import's entry (S20 R8) and starts
+    /// its summary (R11).
+    fn capture_import(&mut self, file: &str, prepared: &blossom_vault::Prepared) -> Task<Message> {
+        let now = chrono::Local::now().naive_local();
+        self.capture = Some(CaptureEditor::imported(
+            &self.template.templates,
+            now,
+            file,
+            &prepared.entry,
+            prepared.written.clone(),
+        ));
+        self.awaiting = Awaiting::Nothing;
+        let summary = self.start_summary(&prepared.title, &prepared.text);
+        Task::batch([
+            iced::widget::operation::focus(capture_editor::EDITOR),
+            summary,
+        ])
+    }
+
+    /// Starts the summary of an import being captured (S20 R11): at once,
+    /// or after the model's download. Nothing when summaries are off or
+    /// the file gave no text.
+    fn start_summary(&mut self, title: &str, text: &str) -> Task<Message> {
+        if text.trim().is_empty() {
+            return Task::none();
+        }
+        let how = match blossom_semantic::Summarizer::from_config(&self.config.import) {
+            Ok(blossom_semantic::Summarizer::Off) => return Task::none(),
+            Ok(how) => how,
+            Err(e) => {
+                self.say(format!("No summary: {e}"));
+                return Task::none();
+            }
+        };
+        let Some(data_dir) = self.template.data_dir.clone().or_else(config::data_dir) else {
+            return Task::none();
+        };
+        self.summary_jobs += 1;
+        let id = self.summary_jobs;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let needs_download = matches!(how, blossom_semantic::Summarizer::Builtin(m)
+            if cfg!(feature = "builtin-model") && !m.is_downloaded(&data_dir));
+        let Some(c) = self.capture.as_mut() else {
+            return Task::none();
+        };
+        c.summary = Some(capture_editor::PendingSummary {
+            id,
+            since: Instant::now(),
+            cancel: cancel.clone(),
+            waiting: needs_download.then(|| (title.to_string(), text.to_string())),
+            failed: None,
+            download: None,
+        });
+        if needs_download {
+            if self.summary_download.is_some() {
+                return Task::none();
+            }
+            return self.on_import_setting(settings_panel::ImportSetting::Download);
+        }
+        self.run_summary(id, how, data_dir, title, text, cancel)
+    }
+
+    /// Hands a summary job to the summary thread.
+    fn run_summary(
+        &mut self,
+        id: u64,
+        how: blossom_semantic::Summarizer,
+        data_dir: PathBuf,
+        title: &str,
+        text: &str,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Task<Message> {
+        let (done, answer) = iced::futures::channel::oneshot::channel();
+        self.summaries.send(crate::summaries::Job {
+            how,
+            data_dir,
+            title: title.to_string(),
+            text: text.to_string(),
+            tags: self.tags.iter().map(|(t, _)| t.clone()).collect(),
+            cancel,
+            done,
+        });
+        Task::perform(
+            async move { answer.await.unwrap_or_else(|_| Err("stopped".into())) },
+            move |r| Message::Summarised(id, r),
+        )
+    }
+
+    /// The summary model's download ended (`failed` says why not): the
+    /// summary waiting for it starts, or says why it can't.
+    fn summary_model_ready(&mut self, failed: Option<&String>) -> Task<Message> {
+        let Some(s) = self.capture.as_mut().and_then(|c| c.summary.as_mut()) else {
+            return Task::none();
+        };
+        let Some((title, text)) = s.waiting.take() else {
+            return Task::none();
+        };
+        if let Some(e) = failed {
+            s.failed = Some(format!("the summary model didn't download ({e})"));
+            return Task::none();
+        }
+        s.since = Instant::now();
+        let (id, cancel) = (s.id, s.cancel.clone());
+        let how = blossom_semantic::Summarizer::from_config(&self.config.import);
+        let data_dir = self.template.data_dir.clone().or_else(config::data_dir);
+        match (how, data_dir) {
+            (Ok(how), Some(dir)) => self.run_summary(id, how, dir, &title, &text, cancel),
+            _ => Task::none(),
+        }
+    }
+
+    /// A summary job ended: its summary goes into the entry it was for.
+    fn summarised(&mut self, id: u64, r: Result<blossom_semantic::Summary, String>) {
+        let Some(c) = self
+            .capture
+            .as_mut()
+            .filter(|c| c.summary.as_ref().is_some_and(|s| s.id == id))
+        else {
+            return;
+        };
+        match r {
+            Ok(summary) => {
+                c.summary = None;
+                c.add_summary(&summary);
+            }
+            Err(e) => {
+                if let Some(s) = c.summary.as_mut() {
+                    s.failed = Some(e.clone());
+                }
+                self.say(format!("No summary: {e}"));
+            }
+        }
     }
 
     /// The Settings panel, when open.
@@ -1546,6 +1695,16 @@ impl App {
                 _ => None,
             }),
             log::minute_ticker().map(|()| Message::Clock),
+            if app
+                .capture
+                .as_ref()
+                .and_then(|c| c.summary.as_ref())
+                .is_some_and(|s| s.failed.is_none())
+            {
+                log::ticker().map(|()| Message::SummaryTick)
+            } else {
+                Subscription::none()
+            },
             if app.log.fading(Instant::now()) {
                 log::ticker().map(|()| Message::Tick)
             } else {
@@ -1726,6 +1885,8 @@ impl App {
                 self.send_search();
                 return iced::widget::operation::focus(search::INPUT);
             }
+            Message::Summarised(id, r) => self.summarised(id, r),
+            Message::SummaryTick => {}
             Message::DownloadModel => self.send(Request::DownloadModel),
             Message::CancelDownload => self.send(Request::CancelDownload),
             Message::RetryMeaning => self.send(Request::RetryMeaning),
@@ -2232,18 +2393,7 @@ impl App {
                 self.refresh_log();
             }
             Event::Restored(msg) => self.done(msg),
-            Event::Prepared { file, prepared } => {
-                let now = chrono::Local::now().naive_local();
-                self.capture = Some(CaptureEditor::imported(
-                    &self.template.templates,
-                    now,
-                    &file,
-                    &prepared.entry,
-                    prepared.written.clone(),
-                ));
-                self.awaiting = Awaiting::Nothing;
-                return iced::widget::operation::focus(capture_editor::EDITOR);
-            }
+            Event::Prepared { file, prepared } => return self.capture_import(&file, &prepared),
             Event::AlreadyImported {
                 name,
                 path,
@@ -7256,6 +7406,128 @@ mod tests {
             "* one\n#+begin_src python\nx = 1\ny = 2\n#+end_src\n"
         );
         let _ = a.update(Message::CopyText("x = 1".into()));
+    }
+
+    #[test]
+    fn an_import_gets_its_summary_in_the_background() {
+        // S20 R11: the entry can be edited meanwhile; the summary goes in
+        // as one undoable step; a stale or failed job doesn't touch it.
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = loaded("* one\n");
+        a.template.data_dir = Some(dir.path().to_path_buf());
+        a.config.import.summary = Some("server".into());
+        a.config.import.server = Some("http://127.0.0.1:9/v1".into());
+        a.tags = Arc::new(vec![("finance".into(), 3)]);
+        let prepared = |text: &str| {
+            Message::Worker(Event::Prepared {
+                file: "inbox.org".into(),
+                prepared: Arc::new(blossom_vault::Prepared {
+                    entry: "* Invoice 7\n:PROPERTIES:\n:SHA256: x\n:END:\n".into(),
+                    title: "Invoice 7".into(),
+                    kind: blossom_vault::ImportKind::Pdf,
+                    text: text.into(),
+                    problem: None,
+                    written: vec!["attachments/inbox/invoice-7.pdf".into()],
+                }),
+            })
+        };
+        // No text: nothing to summarise.
+        let _ = a.update(prepared(" "));
+        assert!(a.capture.as_ref().is_some_and(|c| c.summary.is_none()));
+        let _ = a.update(prepared("Invoice for hosting, EUR 1,240."));
+        let pending = |a: &App| {
+            let s = a.capture.as_ref().and_then(|c| c.summary.as_ref()).unwrap();
+            (s.id, s.status(Instant::now()))
+        };
+        let (id, status) = pending(&a);
+        assert!(status.starts_with("Summarising… ("), "{status}");
+        let _ = a.view();
+        // Typing meanwhile; a stale answer is ignored.
+        a.capture
+            .as_mut()
+            .unwrap()
+            .content
+            .move_to(iced::widget::text_editor::Cursor {
+                position: iced::widget::text_editor::Position { line: 4, column: 0 },
+                selection: None,
+            });
+        a.capture.as_mut().unwrap().edit(Group::Single, |c| {
+            c.perform(Action::Edit(Edit::Paste(Arc::new("Paid.".into()))));
+            true
+        });
+        let summary = blossom_semantic::Summary {
+            text: "An invoice for hosting.".into(),
+            tags: vec!["finance".into()],
+        };
+        let _ = a.update(Message::Summarised(id + 1, Ok(summary.clone())));
+        assert!(a.capture.as_ref().unwrap().summary.is_some());
+        let _ = a.update(Message::Summarised(id, Ok(summary)));
+        let c = a.capture.as_mut().unwrap();
+        assert!(c.summary.is_none());
+        assert_eq!(
+            c.entry(),
+            "* Invoice 7 :finance:\n:PROPERTIES:\n:SHA256: x\n:END:\n\
+             An invoice for hosting.\n\nPaid.\n"
+        );
+        // One step: undo takes the summary out, the typing stays.
+        assert!(c.undo(false));
+        assert_eq!(
+            c.entry(),
+            "* Invoice 7\n:PROPERTIES:\n:SHA256: x\n:END:\nPaid."
+        );
+        // A failure says why; discarding stops the job.
+        let _ = a.update(prepared("Another invoice."));
+        let (id, _) = pending(&a);
+        let cancel = a
+            .capture
+            .as_ref()
+            .unwrap()
+            .summary
+            .as_ref()
+            .unwrap()
+            .cancel
+            .clone();
+        let _ = a.update(Message::Summarised(
+            id,
+            Err("the server didn't answer".into()),
+        ));
+        assert_eq!(pending(&a).1, "No summary: the server didn't answer");
+        a.capture = None;
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[cfg(feature = "builtin-model")]
+    #[test]
+    fn an_import_waits_for_the_summary_model() {
+        // S20 R11: the first import downloads the model, then summarises.
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = loaded("* one\n");
+        a.template.data_dir = Some(dir.path().to_path_buf());
+        let _ = a.update(Message::Worker(Event::Prepared {
+            file: "inbox.org".into(),
+            prepared: Arc::new(blossom_vault::Prepared {
+                entry: "* Seeds\n".into(),
+                title: "Seeds".into(),
+                kind: blossom_vault::ImportKind::Document,
+                text: "Beans and peas.".into(),
+                problem: None,
+                written: vec![],
+            }),
+        }));
+        assert!(a.summary_download.is_some(), "the download started");
+        let import = |m| Message::Setting(Setting::Import(m));
+        let _ = a.update(import(settings_panel::ImportSetting::Progress(120, 1933)));
+        let s = a.capture.as_ref().unwrap().summary.as_ref().unwrap();
+        assert_eq!(
+            s.status(Instant::now()),
+            "Downloading the summary model: 120 of 1933 MB"
+        );
+        let _ = a.update(import(settings_panel::ImportSetting::Downloaded(Ok(
+            "SmolLM3 3B".into(),
+        ))));
+        let s = a.capture.as_ref().unwrap().summary.as_ref().unwrap();
+        assert!(s.waiting.is_none());
+        assert!(s.status(Instant::now()).starts_with("Summarising…"));
     }
 
     #[test]

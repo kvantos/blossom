@@ -28,6 +28,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use blossom_core::{Document, Keywords};
 
 pub use blossom_import::Kind as ImportKind;
+pub use blossom_import::with_summary;
 pub use conflict::conflict_base;
 pub use ignore::IgnorePatterns;
 pub use import::{Found, Prepared, sha256};
