@@ -35,6 +35,11 @@ pub const OCR_LICENCE: (&str, &str) = (
     "CC BY-SA 4.0",
     "https://github.com/robertknight/ocrs-models",
 );
+/// The longest side the built-in engine reads, in pixels: an A4 page at
+/// 300 dpi.
+#[cfg(feature = "builtin-model")]
+const BUILTIN_MAX_SIDE: u32 = 3_500;
+
 /// How to get Tesseract, for notes and Settings.
 pub const TESSERACT_HINT: &str = "install Tesseract and its language packs \
      (brew install tesseract tesseract-lang; pacman -S tesseract tesseract-data-rus; \
@@ -235,6 +240,10 @@ impl<'a> Reader<'a> {
             Reader::Tesseract(t, langs) => t.read(picture, langs),
             #[cfg(feature = "builtin-model")]
             Reader::Builtin(engine) => {
+                // It can't be stopped mid-page: a smaller page keeps it short
+                // (S20 R16).
+                let small = picture.at_most(BUILTIN_MAX_SIDE);
+                let picture = small.as_ref().unwrap_or(picture);
                 let source =
                     ocrs::ImageSource::from_bytes(&picture.grey, (picture.width, picture.height))
                         .ok()?;

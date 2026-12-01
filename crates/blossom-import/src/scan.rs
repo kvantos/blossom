@@ -30,6 +30,40 @@ impl std::fmt::Debug for Picture {
 }
 
 impl Picture {
+    /// The picture shrunk by a whole factor so its longer side is at most
+    /// `max` pixels, each new pixel the mean of the block it covers (S20
+    /// R16: it bounds the built-in engine's time per page); `None` when it
+    /// is small enough already.
+    #[must_use]
+    pub fn at_most(&self, max: u32) -> Option<Picture> {
+        let side = self.width.max(self.height);
+        if side <= max || max == 0 {
+            return None;
+        }
+        let k = side.div_ceil(max) as usize;
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (nw, nh) = (w.div_ceil(k), h.div_ceil(k));
+        let mut grey = Vec::with_capacity(nw * nh);
+        for by in 0..nh {
+            for bx in 0..nw {
+                let (mut sum, mut n) = (0u32, 0u32);
+                for y in by * k..((by + 1) * k).min(h) {
+                    let row = &self.grey[y * w..y * w + w];
+                    for &v in &row[bx * k..((bx + 1) * k).min(w)] {
+                        sum += u32::from(v);
+                        n += 1;
+                    }
+                }
+                grey.push(u8::try_from(sum / n.max(1)).unwrap_or(255));
+            }
+        }
+        Some(Picture {
+            width: u32::try_from(nw).unwrap_or(u32::MAX),
+            height: u32::try_from(nh).unwrap_or(u32::MAX),
+            grey,
+        })
+    }
+
     /// The picture as a binary PGM file, which Tesseract reads.
     #[must_use]
     pub fn pgm(&self) -> Vec<u8> {
@@ -366,6 +400,18 @@ mod tests {
         let p = Scan::open(&pdf_with_image(Stream::new(dict, vec![0b1100_0000])))
             .and_then(|s| s.page(1));
         assert_eq!(p.map(|p| p.grey), Some(vec![255; 16]));
+    }
+
+    #[test]
+    fn large_pictures_are_shrunk() {
+        let p = Picture {
+            width: 5,
+            height: 2,
+            grey: vec![0, 100, 200, 200, 50, 0, 100, 200, 200, 50],
+        };
+        let small = p.at_most(3).map(|s| (s.width, s.height, s.grey));
+        assert_eq!(small, Some((3, 1, vec![50, 200, 50])));
+        assert_eq!(p.at_most(5), None);
     }
 
     #[test]

@@ -36,7 +36,7 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S17](17-ux-review.md) | UX review: screenshots, scripted walkthroughs, guidelines | Done | inbox 2026-11-27 |
 | [S18](18-sidebar-file-list.md) | Sidebar file list: sorting, Show more | Done | user 2026-11-27 |
 | [S19](19-context-menus.md) | Right-click menus on headings and files | Done | user 2026-11-27 |
-| [S20](20-import-files-and-emails.md) | Import emails, PDFs and documents: original kept, summary and tags | In progress | user 2026-11-30 |
+| [S20](20-import-files-and-emails.md) | Import emails, PDFs and documents: original kept, summary and tags | Done | user 2026-11-30 |
 | [S21](21-heading-list-sort-filter.md) | Heading list: sort, filter, Note and Journal labels | Done | inbox 2026-11-30 |
 | [S22](22-agenda-look-and-scrolling.md) | Agenda: today, working hours, current week, scrolling | Done | inbox 2026-11-30 |
 | [S23](23-code-blocks.md) | Code blocks with syntax colours | Done | inbox 2026-11-30 |

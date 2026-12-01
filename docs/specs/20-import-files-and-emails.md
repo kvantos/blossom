@@ -1,6 +1,6 @@
 # S20 Import files and emails
 
-Status: **In progress** (user, 2026-11-30). Stage 1 (emails) built 2026-11-30; stage 2 (documents, summaries, tags) and stage 3 (OCR) to come. Builds on [S07](07-capture-refile-archive.md) (capture), [S08](08-images-diagrams.md) (attachments) and [S09](09-search.md)/[S16](16-search-results-and-models.md) (models, search).
+Status: **Done** (2026-12-01). Agreed by the user 2026-11-30. Stage 1 (emails) built 2026-11-30; stage 2 (documents, summaries, tags) and stage 3 (OCR, search, limits) built 2026-12-01. Builds on [S07](07-capture-refile-archive.md) (capture), [S08](08-images-diagrams.md) (attachments) and [S09](09-search.md)/[S16](16-search-results-and-models.md) (models, search).
 
 ## Goal
 Bring an email, PDF or office document into your notes. The original is kept in the vault. The note says what the file is about (a summary and tags) and links to it. Search finds words inside the file even when the note doesn't contain them.
@@ -111,6 +111,13 @@ Bring an email, PDF or office document into your notes. The original is kept in 
   - Plain-text search matches it, with the title and body: a hit is the importing heading. At most 256 KB of text per heading is kept; a longer document is searched in its first 256 KB.
   - Search by meaning embeds the note's text followed by the start of the attachment text, so a note with a short summary is still found by what the document says.
   - Files over 100 MB are skipped, like at import.
+- **Limits (R16):**
+  - 100 MB per file, at import and when indexing (R7) or reading a scan.
+  - 500 pages per PDF, for its text and for OCR.
+  - 60 s to read a document's text (`blossom_vault::import`). The reading runs on a thread of its own; past the limit it is left to finish in the background and the import goes on with the note *"No summary: the file took too long to read."* (`Problem::TooSlow`). The outside programs (pandoc, antiword, catdoc, LibreOffice) are stopped at 60 s, as before.
+  - OCR: Tesseract is stopped after 60 s per page. The built-in engine can't be stopped mid-page, so a page is first scaled down to at most 3,500 pixels on its longer side (an A4 page at 300 dpi), which keeps it to seconds. A picture over 60 megapixels isn't read at all.
+- **Fuzzing (R16):** the target `files` feeds any bytes to the DOCX, ODT and PDF readers and to the scan decoders (`Scan::open`/`page`, `picture`). The first byte picks the reader. Seeds (a small DOCX, ODT, PDF, scanned PDF and PNG) are in `fuzz/seeds/files`. No panic, and every picture has `width × height` pixels.
+- **README:** a section *Importing files and emails*: what an import gives, the models and their downloads, Tesseract for other languages, and the `[import]` settings.
 - Config `[import]`: `summary = "smollm3" | "lfm2" | "server" | "off"`, `template = KEY`, `ocr = "auto" | "builtin" | "tesseract" | "off"`, `languages = ["eng", "rus"]`. Defaults need none of it.
 
 ### Example
@@ -137,7 +144,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - [x] Attachment text in the index (words and meaning): `NoteRecord::attachment_text` filled at indexing (`blossom-index` `attachments.rs`, `blossom_vault::file_text`), cached in `<index dir>/text/`, kept on rebuild; matched by plain-text search, its line shown as the result's snippet; the start of it in the meaning passage; index schema 4; tests `imported_files_are_searched_by_their_text`, `an_imported_file_is_found_by_its_meaning` → R7
 - [x] OCR: page images from scanned PDFs and imported pictures (`blossom_import::scan`: JPEG, CCITT, raw/Flate), the built-in engine (`blossom_semantic::ocr`, `ocrs` with pinned models) and Tesseract (`blossom_vault::convert::Tesseract`); read on the summary thread before the summary, with progress, the scan's note removed once read, the text cached for search; `blsm import` reads scans too (`--no-ocr`); Settings → Import *Reading scans*; tests `raw_grey_and_rgb_pages`, `a_jpeg_page_and_a_picture`, `a_ccitt_page`, `tesseract_is_given_the_page_and_languages`, `a_scanned_import_is_read_before_its_summary`, `import_reads_a_scan_with_tesseract`, and with real models `real_scans_with_the_builtin_engine` and `a_real_scan_through_the_thread` (`BLOSSOM_OCR_DATA`, `BLOSSOM_OCR_SAMPLES`) → R13
 - [x] Limit 100 MB per file (app and `blsm`); fuzz target `import` (email reader, HTML→Org, plain text: no panics, never a heading; 855,790 runs, none failed) → R16
-- [ ] Page and OCR time limits, DOCX fuzzing, README section → R16
+- [x] Time limits: 60 s to read a document's text (`within`, `Problem::TooSlow`), Tesseract 60 s per page, built-in OCR pages shrunk to 3,500 px (`Picture::at_most`); fuzz target `files` (DOCX, ODT, PDF text, scan pages, pictures; seeds in `fuzz/seeds/files`; 2,304,185 runs, none failed); README *Importing files and emails*; tests `slow_reading_is_given_up`, `large_pictures_are_shrunk` → R16
 
 ## As built (stage 1, 2026-11-30)
 - The import goes to the inbox (config `inbox`), at the bottom, or to the Import template's file and place (R10). The capture editor doesn't offer other files or templates, as the copies sit in that file's attachments folder and its links are relative to it.

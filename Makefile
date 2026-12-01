@@ -97,12 +97,14 @@ check:
 # that needs nightly. Our crates have no unsafe code and every check is an
 # assert, so the sanitizer would mostly watch dependencies.
 FUZZ         ?= roundtrip
-FUZZ_TARGETS := roundtrip splice document import
+FUZZ_TARGETS := roundtrip splice document import files
 SECS         ?= 60
 FUZZ_TRIPLE  := $(shell rustc -vV | sed -n 's/^host: //p')
 FUZZ_TARGET_DIR := fuzz/target
 FUZZ_BIN     := $(FUZZ_TARGET_DIR)/$(FUZZ_TRIPLE)/release
 FUZZ_SEEDS   := crates/blossom-core/tests/fixtures
+# Seeds for one target only (fuzz/seeds/files: small DOCX, ODT, PDF, PNG).
+seeds = $(wildcard fuzz/seeds/$(1))
 FUZZ_RUSTFLAGS := -Cpasses=sancov-module \
   -Cllvm-args=-sanitizer-coverage-level=4 \
   -Cllvm-args=-sanitizer-coverage-inline-8bit-counters \
@@ -125,7 +127,7 @@ fuzz: fuzz-build
 	mkdir -p fuzz/corpus/$(FUZZ) fuzz/corpus/min/$(FUZZ) fuzz/artifacts/$(FUZZ)
 	$(FUZZ_BIN)/$(FUZZ) -max_total_time=$(SECS) -print_final_stats=1 \
 	  -artifact_prefix=fuzz/artifacts/$(FUZZ)/ fuzz/corpus/$(FUZZ) \
-	  fuzz/corpus/min/$(FUZZ) $(FUZZ_SEEDS)
+	  fuzz/corpus/min/$(FUZZ) $(FUZZ_SEEDS) $(call seeds,$(FUZZ))
 
 fuzz-all: fuzz-build
 	for t in $(FUZZ_TARGETS); do \
@@ -138,7 +140,8 @@ fuzz-all: fuzz-build
 fuzz-merge: fuzz-build
 	for t in $(FUZZ_TARGETS); do \
 	  mkdir -p fuzz/corpus/$$t fuzz/corpus/min/$$t && \
-	  $(FUZZ_BIN)/$$t -merge=1 fuzz/corpus/min/$$t fuzz/corpus/$$t $(FUZZ_SEEDS) 2>&1 | \
+	  $(FUZZ_BIN)/$$t -merge=1 fuzz/corpus/min/$$t fuzz/corpus/$$t $(FUZZ_SEEDS) \
+	    $$(ls -d fuzz/seeds/$$t 2>/dev/null) 2>&1 | \
 	    grep -E "MERGE-OUTER: [0-9]+ new files" || exit 1; \
 	done
 

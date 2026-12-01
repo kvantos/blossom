@@ -218,6 +218,51 @@ To move a heading, with everything under it, to another file, drag it from
 the outline onto the file in the sidebar, or use **Move to…** above the note
 to put it in another file or under another heading. Both can be undone.
 
+### Importing files and emails
+
+Drop an email (`.eml`), a PDF, a Word or OpenDocument file, or a picture on
+the window and choose **Import as a note**, or use **Import…** at the bottom
+of the sidebar (Ctrl+Shift+I, ⌘I). Blossom copies the file into the
+attachments folder next to your inbox
+and opens a new entry for it in Capture: the email's subject or the
+document's title, a link to the copy, and for an email its sender, date,
+body and attachments. A short summary and tags are written on your computer
+while you look at it; save when you like, and the summary goes in when it's
+ready. Importing the same file twice opens the first note instead.
+
+- **Summaries** come from a small model downloaded the first time it's
+  needed: SmolLM3 3B (1.9 GB, the default, Apache-2.0) or LFM2 2.6B (1.6 GB,
+  LFM Open License). **Settings → Import** shows each one's licence, can
+  download it ahead of time, or uses a server such as Ollama instead, or
+  turns summaries off.
+- **Scans and pictures** are read before they are summarised. The built-in
+  reader handles English (12 MB, downloaded the first time). For other
+  languages install [Tesseract](https://tesseract-ocr.github.io/) with
+  its language packs (`brew install tesseract tesseract-lang`,
+  `pacman -S tesseract tesseract-data-rus`, `apt install tesseract-ocr
+  tesseract-ocr-rus`); Blossom uses it when it's installed.
+- **Search** finds an imported file by the words inside it, not just by its
+  note.
+- **Old formats**: `.rtf` needs pandoc, `.doc` needs antiword, catdoc or
+  LibreOffice. Without them the file is still imported, with a line saying
+  what to install.
+- Files over 100 MB aren't imported, only the first 500 pages are read, and
+  a file that takes over a minute to read is imported with its link only.
+
+From the command line, `blsm import FILE…` does the same (`--no-summary`,
+`--no-ocr`, `-t KEY`). To shape the entry yourself, point `template` under
+`[import]` at one of your capture templates, which can use `%:subject`,
+`%:from`, `%:to`, `%:date`, `%:file`, `%a` (the link), `%(body)` and
+`%(summary)`:
+
+```toml
+[import]
+template = "i"          # the capture template imports use
+# summary = "smollm3"   # or "lfm2", "server", "off"
+# ocr = "auto"          # or "builtin", "tesseract", "off"
+# languages = ["eng", "rus"]   # Tesseract's languages; default: all installed
+```
+
 ### Editing a note
 
 Above a note, **Edit** (Ctrl+Shift+E, ⌘E) opens it for writing; hover any

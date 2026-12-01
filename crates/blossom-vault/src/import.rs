@@ -314,7 +314,14 @@ fn scan_pages(kind: Kind, doc: &Extracted) -> Option<ScanPages> {
 /// can put a file in its place (S20 R2, R14).
 fn read_document(ext: &str, sha: &str, bytes: &[u8]) -> Extracted {
     if !matches!(ext, "doc" | "rtf") {
-        return document::extract(ext, bytes);
+        let (ext, bytes) = (ext.to_string(), bytes.to_vec());
+        return within(crate::convert::LIMIT, move || {
+            document::extract(&ext, &bytes)
+        })
+        .unwrap_or_else(|| Extracted {
+            problem: Some(Problem::TooSlow),
+            ..Extracted::default()
+        });
     }
     let broken = Extracted {
         problem: Some(Problem::Broken),
@@ -337,6 +344,23 @@ fn read_document(ext: &str, sha: &str, bytes: &[u8]) -> Extracted {
     };
     let _ = std::fs::remove_dir_all(&dir);
     doc
+}
+
+/// `work`'s result when it finishes within `limit` (S20 R16). It runs on
+/// a thread of its own, which is left to finish in the background when it
+/// takes longer: a file that makes a reader loop can't hold up the import.
+fn within<T: Send + 'static>(
+    limit: std::time::Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("read-document".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .ok()?;
+    rx.recv_timeout(limit).ok()
 }
 
 /// Makes `dir`, readable by this user only.
@@ -378,6 +402,22 @@ Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\
 Content-Type: text/plain\r\n\r\nBeans and peas.\r\n--b\r\n\
 Content-Type: text/csv; name=list.csv\r\nContent-Disposition: attachment\r\n\r\n\
 beans,2\r\n--b--\r\n";
+
+    #[test]
+    fn slow_reading_is_given_up() {
+        // S20 R16.
+        use std::time::Duration;
+        assert_eq!(within(Duration::from_secs(5), || 7), Some(7));
+        let slow = within(Duration::from_millis(20), || {
+            std::thread::sleep(Duration::from_millis(500));
+            7
+        });
+        assert_eq!(slow, None);
+        assert_eq!(
+            Problem::TooSlow.note(),
+            "No summary: the file took too long to read."
+        );
+    }
 
     #[test]
     fn an_import_template_gets_the_placeholders_and_the_drawer() {

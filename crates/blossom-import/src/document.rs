@@ -33,6 +33,8 @@ pub enum Problem {
     NeedsDocTool,
     /// An `.rtf` file, and pandoc isn't installed.
     NeedsPandoc,
+    /// Reading it took longer than the time limit (S20 R16).
+    TooSlow,
 }
 
 impl Problem {
@@ -49,6 +51,7 @@ impl Problem {
                 "No summary: install antiword, catdoc or LibreOffice to read .doc files."
             }
             Problem::NeedsPandoc => "No summary: install pandoc to read .rtf files.",
+            Problem::TooSlow => "No summary: the file took too long to read.",
         }
     }
 }
