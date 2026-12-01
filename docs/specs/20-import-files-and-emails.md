@@ -97,7 +97,12 @@ Bring an email, PDF or office document into your notes. The original is kept in 
   - A `template` that names no capture template is a settings problem, reported like other settings problems. Imports then use the built-in template.
   - `blsm import -t KEY` uses that template. `blsm import` also writes summaries, the same way, unless `--no-summary` is given. Its first run downloads the model and shows progress on stderr, like `search --semantic`.
 - **Tags without a model:** for R5 the vault's tags are also ranked by meaning against the text with the search model already in use. That keeps tags consistent even when the summary model is off.
-- **Search (R7):** `blossom-index` gets an `attachment_text` field for the importing heading. The extracted text is cached as `<index dir>/text/<sha256>.txt`.
+- **Search (R7):**
+  - An imported heading (one with `:SHA256:`) gets an `attachment_text` field in its index record. It holds the text of its `SOURCE` and of every file its body links to, when that file is a PDF or document inside the vault. That covers an email's attachments. An `.eml` source adds nothing, as its body is the note.
+  - Each file's text is cached as `<index dir>/text/<sha256 of the file>.txt`. Recreating the index keeps that folder, like the vectors. A missing cache file is rebuilt from the original when the note's file is indexed.
+  - Plain-text search matches it, with the title and body: a hit is the importing heading. At most 256 KB of text per heading is kept; a longer document is searched in its first 256 KB.
+  - Search by meaning embeds the note's text followed by the start of the attachment text, so a note with a short summary is still found by what the document says.
+  - Files over 100 MB are skipped, like at import.
 - Config `[import]`: `summary = "english" | "english-better" | "multilingual" | "multilingual-better" | "server" | "off"`, `ocr = "auto" | "builtin" | "tesseract" | "off"`, `languages = ["eng", "rus"]`. Defaults need none of it.
 
 ### Example
@@ -121,7 +126,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - [x] App: the drop banner (Attach to this note / Import as a note / Cancel; with no note open a drop imports), **Import…** in the sidebar and Ctrl+Shift+I / ⌘I, one capture per file in turn, Discard removes the copies, an already-imported file opens its note (test `a_dropped_file_is_imported_through_capture`) → R8
 - [x] Background summary in the capture editor: the app's summary thread (`summaries.rs`, model kept for 5 idle minutes), a status line above the entry, the first import downloads the model, the summary goes in as one undoable step (`blossom_import::with_summary`), saving or discarding stops it; tests `a_summary_goes_under_the_drawer`, `an_import_gets_its_summary_in_the_background`, `an_import_waits_for_the_summary_model`, and `a_real_summary_through_the_thread` (with `BLOSSOM_SUMMARY_DATA`) → R11
 - [x] Summary model: download, load, prompt, tags; Server and Off (`blossom_semantic::summary`, `summarise`); Settings → Import with each model's licence, download with progress and Cancel, server fields, Reset; `[import]` in the settings file's template; test `the_settings_panel_writes_import_choices`, screenshot `settings-import` → R5, R6, R15
-- [ ] Attachment text in the index (words and meaning) → R7
+- [x] Attachment text in the index (words and meaning): `NoteRecord::attachment_text` filled at indexing (`blossom-index` `attachments.rs`, `blossom_vault::file_text`), cached in `<index dir>/text/`, kept on rebuild; matched by plain-text search, its line shown as the result's snippet; the start of it in the meaning passage; index schema 4; tests `imported_files_are_searched_by_their_text`, `an_imported_file_is_found_by_its_meaning` → R7
 - [ ] OCR: built-in and tesseract; images from scanned PDFs → R13
 - [x] Limit 100 MB per file (app and `blsm`); fuzz target `import` (email reader, HTML→Org, plain text: no panics, never a heading; 855,790 runs, none failed) → R16
 - [ ] Page and OCR time limits, DOCX fuzzing, README section → R16
@@ -131,6 +136,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - The key is Ctrl+Shift+I on Linux (plain Ctrl keys belong to the editor, as for the other app keys) and ⌘I on macOS.
 - Email bodies: the HTML part when there is one, else the text part. Pictures referenced from the body (`cid:` logos, signatures) aren't kept as attachments; a forwarded email is kept as `<subject>.eml`.
 - Documents and other files are copied and get a heading with their file name and the source properties; their summaries and tags are stage 2.
+- Search (R7): a file's text is read again from the original when its note's file is first indexed, rather than handed over by the import; that is quick for PDFs and documents. OCR (R13) should write the cache at import, as reading a scan again is slow.
 
 ## Decisions
 - 2026-12-01 (user): summary models SmolLM3-3B (default) and LFM2-2.6B, after the bake-off.

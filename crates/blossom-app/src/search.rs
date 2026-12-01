@@ -532,7 +532,9 @@ fn note_row<'a>(
     if !chips.is_empty() {
         body = body.push(iced::widget::Row::from_vec(chips).spacing(6).wrap());
     }
-    if let Some(line) = snippet(&r.text, terms) {
+    // A match in an imported file's text shows that line (S20 R7).
+    let line = snippet(&r.text, terms).or_else(|| lines_snippet(&r.attachment_text, terms));
+    if let Some(line) = line {
         body = body.push(text(line).size(12).style(dim));
     }
     button(body)
@@ -619,7 +621,12 @@ const SNIPPET: usize = 110;
 /// containing one of `terms` (lowercase), cut to [`SNIPPET`] characters
 /// around the match. `None` when only the title matched.
 fn snippet(text: &str, terms: &[String]) -> Option<String> {
-    let body = text.split_once('\n')?.1;
+    lines_snippet(text.split_once('\n')?.1, terms)
+}
+
+/// The first line of `body` containing one of `terms`, cut as in
+/// [`snippet`].
+fn lines_snippet(body: &str, terms: &[String]) -> Option<String> {
     body.lines().find_map(|line| {
         let lower = line.to_lowercase();
         let at = terms.iter().filter_map(|t| lower.find(t.as_str())).min()?;
@@ -688,6 +695,7 @@ mod tests {
                 modified: 0,
                 progress: None,
                 text: String::new(),
+                attachment_text: String::new(),
             })
         };
         let notes = [
@@ -717,5 +725,10 @@ mod tests {
         let s = snippet(&long, &terms).unwrap();
         assert!(s.starts_with('…') && s.ends_with('…') && s.contains("milk"));
         assert_eq!(s.chars().count(), SNIPPET + 2);
+        // An imported file's text has no title line (S20 R7).
+        assert_eq!(
+            lines_snippet("Invoice\nOctober hosting", &["hosting".to_string()]).as_deref(),
+            Some("October hosting")
+        );
     }
 }

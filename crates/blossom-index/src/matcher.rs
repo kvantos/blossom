@@ -68,9 +68,12 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
 fn term_matches(note: &Note, term: &Term, ctx: &MatchContext) -> bool {
     let r = &note.record;
     let result = match &term.condition {
-        // Title, body or the note's own tags (Orgzly).
+        // Title, body or the note's own tags (Orgzly), or the text of a
+        // file it imported (S20 R7).
         Condition::Text(t) => {
-            contains_ci(&r.text, t) || r.tags.iter().any(|tag| contains_ci(tag, t))
+            contains_ci(&r.text, t)
+                || r.tags.iter().any(|tag| contains_ci(tag, t))
+                || (!r.attachment_text.is_empty() && contains_ci(&r.attachment_text, t))
         }
         Condition::State(s) => {
             if s.eq_ignore_ascii_case("none") {

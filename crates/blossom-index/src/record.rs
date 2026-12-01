@@ -50,6 +50,11 @@ pub struct NoteRecord {
     /// keywords; `None` with none of them.
     #[serde(default)]
     pub progress: Option<(u32, u32)>,
+    /// For a heading that imported a file (`:SHA256:`), the text of that
+    /// file and of the documents its body links to (S20 R7); filled in by
+    /// the index, empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub attachment_text: String,
 }
 
 /// Records for every heading of `doc`.
@@ -86,6 +91,7 @@ pub fn records(path: &str, doc: &Document, keywords: &Keywords, modified: u64) -
                 modified,
                 text: format!("{}\n{}", h.title, doc.body_text(h.index)),
                 progress: progress(doc, h.index, keywords),
+                attachment_text: String::new(),
             }
         })
         .collect()
@@ -194,6 +200,7 @@ pub fn intro_record(path: &str, doc: &Document, modified: u64) -> Option<NoteRec
         custom_id: None,
         modified,
         progress: None,
+        attachment_text: String::new(),
     })
 }
 

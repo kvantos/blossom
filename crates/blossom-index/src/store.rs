@@ -26,13 +26,14 @@ use crate::record::{Note, NoteRecord, intro_record, records};
 
 /// Bump when the schema or the record format changes; an index with another
 /// version (or other settings) is deleted and rebuilt.
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const META_FILE: &str = "blossom-index.meta";
 const GRAMS: &str = "grams3";
 const WRITER_MEMORY: usize = 50_000_000;
-/// A subfolder of the index folder that recreating the index leaves alone
-/// (the semantic vectors, see `blossom-semantic`).
-const KEEP: &str = "semantic";
+/// Subfolders of the index folder that recreating the index leaves alone:
+/// the semantic vectors (see `blossom-semantic`) and the text of imported
+/// files (S20 R7).
+const KEEP: [&str; 2] = ["semantic", crate::attachments::TEXT_DIR];
 
 /// An index error.
 #[derive(Debug)]
@@ -112,6 +113,8 @@ pub struct NoteIndex {
     index: Index,
     reader: IndexReader,
     fields: Fields,
+    /// The index folder; `None` in memory.
+    dir: Option<std::path::PathBuf>,
 }
 
 impl NoteIndex {
@@ -138,7 +141,9 @@ impl NoteIndex {
         let mmap = tantivy::directory::MmapDirectory::open(dir)?;
         let index = Index::open_or_create(mmap, schema)?;
         fs::write(&meta_path, meta)?;
-        NoteIndex::with_index(index, fields)
+        let mut found = NoteIndex::with_index(index, fields)?;
+        found.dir = Some(dir.to_path_buf());
+        Ok(found)
     }
 
     /// An index in memory, for tests and one-off use.
@@ -164,6 +169,7 @@ impl NoteIndex {
             index,
             reader,
             fields,
+            dir: None,
         })
     }
 
@@ -218,6 +224,7 @@ impl NoteIndex {
             };
             let mut recs = records(&file.path, &doc, vault.keywords(), rev.mtime_ns);
             recs.extend(intro_record(&file.path, &doc, rev.mtime_ns));
+            crate::attachments::fill(vault, self.dir.as_deref(), &file.path, &doc, &mut recs);
             let w = self.writer(&mut writer)?;
             self.put_file(w, &file.path, rev, &recs)?;
             if was.is_some() {
@@ -306,7 +313,8 @@ impl NoteIndex {
         w.add_document(doc!(f.kind => "file", f.path => path, f.revision => rev.to_string()))?;
         for r in recs {
             let json = serde_json::to_string(r).map_err(|e| IndexError::Corrupt(e.to_string()))?;
-            let grams = format!("{}\n{}", r.text, r.tags.join(" ")).to_lowercase();
+            let grams =
+                format!("{}\n{}\n{}", r.text, r.tags.join(" "), r.attachment_text).to_lowercase();
             let kind = if r.is_intro() { "intro" } else { "note" };
             w.add_document(
                 doc!(f.kind => kind, f.path => path, f.record => json, f.grams => grams),
@@ -427,19 +435,21 @@ fn is_index_dir(dir: &Path) -> io::Result<bool> {
         return Ok(true);
     }
     for entry in fs::read_dir(dir)? {
-        if entry?.file_name() != KEEP {
+        let name = entry?.file_name();
+        if !KEEP.iter().any(|k| name == *k) {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-/// Empties `dir` except [`KEEP`]: the semantic vectors are keyed by text,
-/// stay valid across index versions, and are slow to rebuild.
+/// Empties `dir` except [`KEEP`]: the semantic vectors and file texts are
+/// keyed by content, stay valid across index versions, and are slow to
+/// rebuild.
 fn clear_dir(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if entry.file_name() == KEEP {
+        if KEEP.iter().any(|k| entry.file_name() == *k) {
             continue;
         }
         if entry.file_type()?.is_dir() {

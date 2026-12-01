@@ -227,10 +227,24 @@ impl From<std::io::Error> for SemanticError {
     }
 }
 
-/// The text embedded for a heading: its title and body.
+/// How much of an imported file's text a passage takes (S20 R7), in
+/// characters: about what the models read of a passage anyway.
+const ATTACHMENT_CHARS: usize = 2000;
+
+/// The text embedded for a heading: its title and body, then the start of
+/// the text of a file it imported (S20 R7).
 #[must_use]
-pub fn passage(note: &Note) -> &str {
-    note.record.text.trim()
+pub fn passage(note: &Note) -> std::borrow::Cow<'_, str> {
+    let text = note.record.text.trim();
+    let extra = note.record.attachment_text.trim();
+    if extra.is_empty() {
+        return text.into();
+    }
+    let end = extra
+        .char_indices()
+        .nth(ATTACHMENT_CHARS)
+        .map_or(extra.len(), |(i, _)| i);
+    format!("{text}\n\n{}", &extra[..end]).into()
 }
 
 /// The store key for a passage.

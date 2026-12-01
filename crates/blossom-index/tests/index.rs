@@ -415,3 +415,101 @@ fn open_never_empties_a_folder_that_is_not_an_index() {
     fs::create_dir_all(&empty).unwrap();
     drop(NoteIndex::open(&empty, "a").unwrap());
 }
+
+/// A one-page PDF with `text` on it, written by hand.
+fn pdf(text: &str) -> Vec<u8> {
+    let stream = format!("BT /F1 12 Tf 100 600 Td ({text}) Tj ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] \
+         /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+            .to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        format!(
+            "<< /Length {} >>\nstream\n{stream}\nendstream",
+            stream.len()
+        ),
+    ];
+    let mut out = b"%PDF-1.5\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for o in offsets {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    out
+}
+
+#[test]
+fn imported_files_are_searched_by_their_text() {
+    // S20 R7.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("attachments/inbox")).unwrap();
+    let invoice = pdf("Invoice from ACME for October hosting");
+    fs::write(root.join("attachments/inbox/invoice.pdf"), &invoice).unwrap();
+    fs::write(
+        root.join("attachments/inbox/plan.pdf"),
+        pdf("Planting plan for the allotment"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("attachments/inbox/order.eml"),
+        "Subject: x\r\n\r\nx",
+    )
+    .unwrap();
+    let sha = blossom_vault::sha256(&invoice);
+    put(
+        root,
+        "inbox.org",
+        &format!(
+            "* Invoice 2026-114\n:PROPERTIES:\n:SOURCE: [[file:attachments/inbox/invoice.pdf]]\n\
+             :SHA256: {sha}\n:END:\nA bill.\n\
+             * Seeds order\n:PROPERTIES:\n:SOURCE: [[file:attachments/inbox/order.eml]]\n\
+             :SHA256: 00\n:END:\nBeans.\nAttachments:\n- [[file:attachments/inbox/plan.pdf][plan.pdf]]\n\
+             * Not imported\nSee [[file:attachments/inbox/plan.pdf]].\n\
+             * Outside\n:PROPERTIES:\n:SHA256: 01\n:END:\n[[file:/etc/hostname]]\n"
+        ),
+    );
+    let vault = Vault::open(root, keywords(), &[]).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let idx = cache.path().join("idx");
+    let mut index = NoteIndex::open(&idx, "s").unwrap();
+    index.sync(&vault).unwrap();
+    assert_eq!(titles(&index, "hosting"), ["Invoice 2026-114"]);
+    // An email's attachment counts; a mere link from another note doesn't.
+    assert_eq!(titles(&index, "allotment"), ["Seeds order"]);
+    assert_eq!(titles(&index, "hosting allotment"), Vec::<String>::new());
+    let cached = idx.join(format!("text/{sha}.txt"));
+    assert!(
+        fs::read_to_string(&cached)
+            .unwrap()
+            .contains("October hosting")
+    );
+
+    // The cache is used, kept when the index is rebuilt, and rebuilt
+    // from the original when it is gone.
+    fs::write(&cached, "Cached words only").unwrap();
+    drop(index);
+    let mut index = NoteIndex::open(&idx, "other").unwrap();
+    index.sync(&vault).unwrap();
+    assert_eq!(titles(&index, "cached words"), ["Invoice 2026-114"]);
+    fs::remove_file(&cached).unwrap();
+    drop(index);
+    let mut index = NoteIndex::open(&idx, "again").unwrap();
+    index.sync(&vault).unwrap();
+    assert_eq!(titles(&index, "hosting"), ["Invoice 2026-114"]);
+    assert!(cached.exists());
+}

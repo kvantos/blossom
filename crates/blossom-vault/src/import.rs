@@ -115,6 +115,21 @@ pub fn sha256(bytes: &[u8]) -> String {
     out
 }
 
+/// The text of a file named `name` with contents `bytes` (hash `sha`),
+/// for search (S20 R7): a PDF's or document's text, `None` for anything
+/// else (an email's body is its note).
+#[must_use]
+pub fn file_text(name: &str, sha: &str, bytes: &[u8]) -> Option<String> {
+    let ext = match Kind::of(name, bytes) {
+        Kind::Pdf => "pdf".to_string(),
+        Kind::Document => name
+            .rsplit_once('.')
+            .map_or_else(String::new, |(_, e)| e.to_ascii_lowercase()),
+        Kind::Email | Kind::Other => return None,
+    };
+    Some(read_document(&ext, sha, bytes).text)
+}
+
 impl Vault {
     /// The note that imported a file with hash `sha` (`:SHA256:`), if any.
     ///

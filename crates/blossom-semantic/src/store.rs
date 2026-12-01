@@ -202,7 +202,7 @@ impl VectorStore {
         batch: usize,
         progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<SyncReport, SemanticError> {
-        let wanted: HashSet<u64> = notes.iter().map(|n| text_hash(passage(n))).collect();
+        let wanted: HashSet<u64> = notes.iter().map(|n| text_hash(&passage(n))).collect();
         let before = self.vectors.len();
         self.vectors.retain(|h, _| wanted.contains(h));
         let mut report = SyncReport {
@@ -212,7 +212,7 @@ impl VectorStore {
         let todo = missing(&self.vectors, notes);
         let total = todo.len();
         for chunk in todo.chunks(batch.max(1)) {
-            let texts: Vec<&str> = chunk.iter().map(|(_, t)| *t).collect();
+            let texts: Vec<&str> = chunk.iter().map(|(_, t)| t.as_ref()).collect();
             let vectors = embedder.embed_passages(&texts)?;
             if vectors.len() != chunk.len() {
                 return Err(SemanticError::Shape {
@@ -255,7 +255,7 @@ impl VectorStore {
             .iter()
             .enumerate()
             .filter_map(|(index, n)| {
-                let v = self.vectors.get(&text_hash(passage(n)))?;
+                let v = self.vectors.get(&text_hash(&passage(n)))?;
                 let score = v.iter().zip(&q).map(|(a, b)| a * b).sum();
                 Some(Hit { index, score })
             })
@@ -317,13 +317,16 @@ impl VectorStore {
 }
 
 /// Distinct passages of `notes` without a vector, in note order.
-fn missing<'a>(vectors: &HashMap<u64, Vec<f32>>, notes: &'a [Note]) -> Vec<(u64, &'a str)> {
+fn missing<'a>(
+    vectors: &HashMap<u64, Vec<f32>>,
+    notes: &'a [Note],
+) -> Vec<(u64, std::borrow::Cow<'a, str>)> {
     let mut seen = HashSet::new();
     notes
         .iter()
         .map(|n| {
             let text = passage(n);
-            (text_hash(text), text)
+            (text_hash(&text), text)
         })
         .filter(|(h, _)| !vectors.contains_key(h) && seen.insert(*h))
         .collect()
@@ -500,6 +503,24 @@ mod tests {
         assert_eq!(hits[0].index, 0);
         assert!(hits[0].score > hits[1].score);
         assert!(hits[0].score <= 1.0 + 1e-6);
+    }
+
+    #[test]
+    fn an_imported_file_is_found_by_its_meaning() {
+        // S20 R7: the note says little; the file it imported says more.
+        let e = TestEmbedder::new(64);
+        let mut n = notes("* Invoice 2026-114\nA bill.\n* Fix the bike\n");
+        n[0].record.attachment_text =
+            format!("Hosting and support for October{}", " padding".repeat(400));
+        let mut s = VectorStore::in_memory(&e);
+        assert_eq!(sync(&mut s, &e, &n).added, 2);
+        let hits = s.search(&e, "october hosting support", &n, 1).unwrap();
+        assert_eq!(hits[0].index, 0);
+        assert!(passage(&n[0]).starts_with("Invoice 2026-114\nA bill.\n\nHosting"));
+        assert_eq!(
+            passage(&n[0]).chars().count(),
+            "Invoice 2026-114\nA bill.\n\n".len() + 2000
+        );
     }
 
     #[test]

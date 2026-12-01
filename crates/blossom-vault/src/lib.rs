@@ -31,7 +31,7 @@ pub use blossom_import::Kind as ImportKind;
 pub use blossom_import::{SUMMARY_MARK, with_summary, without_summary_mark};
 pub use conflict::conflict_base;
 pub use ignore::IgnorePatterns;
-pub use import::{Found, Prepared, sha256};
+pub use import::{Found, Prepared, file_text, sha256};
 pub use watch::VaultWatcher;
 
 /// Ignore files read from the vault root, in this order.
