@@ -185,21 +185,46 @@ impl Vault {
 }
 
 /// A document's text: read here, or for `.doc` and `.rtf` by an outside
-/// program from a temporary copy (S20 R2, R14).
+/// program from a copy in a folder of its own, made fresh so nothing else
+/// can put a file in its place (S20 R2, R14).
 fn read_document(ext: &str, sha: &str, bytes: &[u8]) -> Extracted {
     if !matches!(ext, "doc" | "rtf") {
         return document::extract(ext, bytes);
     }
-    let tmp = std::env::temp_dir().join(format!("blossom-import-{}.{ext}", &sha[..16]));
-    if std::fs::write(&tmp, bytes).is_err() {
-        return Extracted {
-            problem: Some(Problem::Broken),
-            ..Extracted::default()
-        };
+    let broken = Extracted {
+        problem: Some(Problem::Broken),
+        ..Extracted::default()
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "blossom-import-{}-{}",
+        std::process::id(),
+        &sha[..16]
+    ));
+    // `create_dir` fails when the folder is already there.
+    if private_dir(&dir).is_err() {
+        return broken;
     }
-    let doc = crate::convert::outside(&tmp, ext);
-    let _ = std::fs::remove_file(&tmp);
+    let file = dir.join(format!("document.{ext}"));
+    let doc = if std::fs::write(&file, bytes).is_ok() {
+        crate::convert::outside(&file, ext)
+    } else {
+        broken
+    };
+    let _ = std::fs::remove_dir_all(&dir);
     doc
+}
+
+/// Makes `dir`, readable by this user only.
+fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(dir)
+    }
 }
 
 #[cfg(test)]
@@ -304,5 +329,30 @@ beans,2\r\n--b--\r\n";
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn a_document_is_named_after_its_own_title() {
+        // S20 R2, R3, R16: a broken PDF says so in its note.
+        let (_dir, v) = vault();
+        let p = v
+            .prepare_import("inbox.org", "attachments", "scan.pdf", b"%PDF-1.4 x", now())
+            .unwrap();
+        assert_eq!(p.problem, Some(Problem::Broken));
+        assert!(p.entry.contains(Problem::Broken.note()), "{}", p.entry);
+        // R14: an .rtf through pandoc, where it is installed.
+        if crate::convert::find("pandoc").is_none() {
+            return;
+        }
+        let rtf = br"{\rtf1\ansi {\b Seed order}\par Beans and peas.\par}";
+        let p = v
+            .prepare_import("inbox.org", "attachments", "Document1.rtf", rtf, now())
+            .unwrap();
+        assert_eq!(p.kind, Kind::Document);
+        assert_eq!(p.title, "Seed order");
+        assert_eq!(p.written, ["attachments/inbox/seed-order.rtf"]);
+        assert_eq!(p.text, "Seed order\n\nBeans and peas.");
+        assert_eq!(p.problem, None);
+        assert!(p.entry.starts_with("* Seed order\n"), "{}", p.entry);
     }
 }
