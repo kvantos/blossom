@@ -100,6 +100,8 @@ pub struct App {
     config_path: Option<PathBuf>,
     /// The Settings panel, when open.
     settings_panel: Option<settings_panel::Panel>,
+    /// The summary model's download, while it runs (S20 R15).
+    summary_download: Option<SummaryDownload>,
     /// The sidebar is shown.
     sidebar: bool,
     /// The sidebar's "New file" form, when open.
@@ -519,6 +521,7 @@ impl App {
             config,
             config_path,
             settings_panel: None,
+            summary_download: None,
             sidebar: true,
             new_file: None,
             kill_ring: editor::KillRing::default(),
@@ -735,22 +738,30 @@ impl App {
             .unwrap_or(self.settings.colours)
     }
 
+    /// The Settings panel as it opens: the typed fields as the config has
+    /// them.
+    fn new_settings_panel(&self) -> settings_panel::Panel {
+        let semantic = &self.config.semantic;
+        settings_panel::Panel {
+            section: settings_panel::Section::default(),
+            server: semantic.server.clone().unwrap_or_default(),
+            server_model: semantic.server_model.clone().unwrap_or_default(),
+            custom_path: semantic.custom_path.clone().unwrap_or_default(),
+            query_prefix: semantic.query_prefix.clone().unwrap_or_default(),
+            passage_prefix: semantic.passage_prefix.clone().unwrap_or_default(),
+            installing: false,
+            summary_server: self.config.import.server.clone().unwrap_or_default(),
+            summary_server_model: self.config.import.server_model.clone().unwrap_or_default(),
+            zones: iced::widget::combo_box::State::new(agenda::prefs::zone_names()),
+        }
+    }
+
     /// The Settings panel's messages.
     fn on_setting(&mut self, message: Setting) -> Task<Message> {
         let mut new = self.settings.clone();
         match message {
             Setting::Open => {
-                let semantic = &self.config.semantic;
-                self.settings_panel = Some(settings_panel::Panel {
-                    section: settings_panel::Section::default(),
-                    server: semantic.server.clone().unwrap_or_default(),
-                    server_model: semantic.server_model.clone().unwrap_or_default(),
-                    custom_path: semantic.custom_path.clone().unwrap_or_default(),
-                    query_prefix: semantic.query_prefix.clone().unwrap_or_default(),
-                    passage_prefix: semantic.passage_prefix.clone().unwrap_or_default(),
-                    installing: false,
-                    zones: iced::widget::combo_box::State::new(agenda::prefs::zone_names()),
-                });
+                self.settings_panel = Some(self.new_settings_panel());
                 if self.fonts.is_none() {
                     return Task::perform(async { fonts::installed() }, |i| {
                         Message::Setting(Setting::FontsListed(Arc::new(i)))
@@ -784,6 +795,7 @@ impl App {
                 self.reset_section(section);
                 return Task::none();
             }
+            Setting::Import(m) => return self.on_import_setting(m),
             m @ (Setting::DesktopEntry(_) | Setting::ClearSearches) => {
                 self.app_setting(&m);
                 return Task::none();
@@ -953,6 +965,85 @@ impl App {
         Task::none()
     }
 
+    /// The Import section's messages: the summary model, its download and
+    /// its server (S20 R15).
+    fn on_import_setting(&mut self, m: settings_panel::ImportSetting) -> Task<Message> {
+        use settings_panel::ImportSetting;
+        let chosen =
+            settings_panel::SummaryChoice::from_config(self.config.import.summary.as_deref())
+                .and_then(settings_panel::SummaryChoice::builtin);
+        match m {
+            ImportSetting::Summary(c) => {
+                self.write_config(&[edit::Change::set(Some("import"), "summary", c.name())]);
+            }
+            ImportSetting::Server(s) => {
+                if let Some(p) = &mut self.settings_panel {
+                    p.summary_server = s;
+                }
+            }
+            ImportSetting::ServerModel(s) => {
+                if let Some(p) = &mut self.settings_panel {
+                    p.summary_server_model = s;
+                }
+            }
+            ImportSetting::ApplyServer => {
+                let Some(p) = &self.settings_panel else {
+                    return Task::none();
+                };
+                let field = |key, value: &str| match value.trim() {
+                    "" => edit::Change::unset(Some("import"), key),
+                    v => edit::Change::set(Some("import"), key, v),
+                };
+                let changes = [
+                    field("server", &p.summary_server),
+                    field("server_model", &p.summary_server_model),
+                ];
+                self.write_config(&changes);
+            }
+            ImportSetting::Download => {
+                let data_dir = self.template.data_dir.clone().or_else(config::data_dir);
+                if let (Some(model), Some(data_dir), None) =
+                    (chosen, data_dir, &self.summary_download)
+                {
+                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.summary_download = Some(SummaryDownload {
+                        done: 0,
+                        total: model.download_mb(),
+                        cancel: cancel.clone(),
+                    });
+                    return download_summary(model, data_dir, cancel);
+                }
+            }
+            ImportSetting::Cancel => {
+                if let Some(d) = &self.summary_download {
+                    d.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            ImportSetting::Progress(done, total) => {
+                if let Some(d) = &mut self.summary_download {
+                    (d.done, d.total) = (done, total);
+                }
+            }
+            ImportSetting::Downloaded(r) => {
+                let cancelled = self
+                    .summary_download
+                    .take()
+                    .is_some_and(|d| d.cancel.load(std::sync::atomic::Ordering::Relaxed));
+                match r {
+                    Ok(name) => self.done(format!("Downloaded the {name} summary model")),
+                    Err(_) if cancelled => self.say("Stopped the summary model's download"),
+                    Err(e) => self.say(format!("Couldn't download the summary model: {e}")),
+                }
+            }
+            ImportSetting::OpenLink(url) => {
+                if let Err(e) = open_externally(url) {
+                    self.say(format!("Couldn't open {url}: {e}"));
+                }
+            }
+        }
+        Task::none()
+    }
+
     /// The Settings panel, when open.
     fn settings_view(&self) -> Option<Element<'_, Message>> {
         use settings_panel::{ModelChoice, SearchState, View};
@@ -1003,6 +1094,23 @@ impl App {
                 status: self.meaning.as_ref(),
                 vault_open: self.root.is_some(),
                 searches: self.state.searches.len(),
+            },
+            import: {
+                let import = &self.config.import;
+                let summary = settings_panel::SummaryChoice::from_config(import.summary.as_deref())
+                    .filter(|c| settings_panel::SummaryChoice::offered().contains(c));
+                settings_panel::ImportState {
+                    summary,
+                    saved_server: (
+                        import.server.as_deref().unwrap_or(""),
+                        import.server_model.as_deref().unwrap_or(""),
+                    ),
+                    downloaded: summary
+                        .and_then(settings_panel::SummaryChoice::builtin)
+                        .zip(self.template.data_dir.clone().or_else(config::data_dir))
+                        .is_some_and(|(m, dir)| m.is_downloaded(&dir)),
+                    downloading: self.summary_download.as_ref().map(|d| (d.done, d.total)),
+                }
             },
         }))
     }
@@ -5605,6 +5713,71 @@ fn parse_when(input: &str, today: NaiveDate) -> Result<Option<Timestamp>, ()> {
     Ok(Some(ts))
 }
 
+/// The summary model's download under way (S20 R15).
+#[derive(Debug)]
+struct SummaryDownload {
+    /// MB received.
+    done: u64,
+    /// MB in all.
+    total: u64,
+    /// Set to stop it.
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Downloads a summary model on a thread of its own, reporting progress
+/// in MB, until done or `cancel` is set.
+#[cfg(feature = "builtin-model")]
+fn download_summary(
+    model: blossom_semantic::SummaryModel,
+    data_dir: PathBuf,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+) -> Task<Message> {
+    use iced::futures::{SinkExt as _, StreamExt as _};
+    let stream = iced::stream::channel(
+        16,
+        async move |mut output: iced::futures::channel::mpsc::Sender<
+            settings_panel::ImportSetting,
+        >| {
+            let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
+            std::thread::spawn(move || {
+                let mut last = u64::MAX;
+                let r = blossom_semantic::download_summary(model, &data_dir, &mut |p| {
+                    let mb = (p.done / 1_000_000, p.total.div_ceil(1_000_000));
+                    if mb.0 != last {
+                        last = mb.0;
+                        let _ =
+                            tx.unbounded_send(settings_panel::ImportSetting::Progress(mb.0, mb.1));
+                    }
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::ops::ControlFlow::Break(())
+                    } else {
+                        std::ops::ControlFlow::Continue(())
+                    }
+                });
+                let _ = tx.unbounded_send(settings_panel::ImportSetting::Downloaded(
+                    r.map(|()| model.display_name().to_string())
+                        .map_err(|e| e.to_string()),
+                ));
+            });
+            while let Some(m) = rx.next().await {
+                if output.send(m).await.is_err() {
+                    break;
+                }
+            }
+        },
+    );
+    Task::run(stream, |m| Message::Setting(Setting::Import(m)))
+}
+
+#[cfg(not(feature = "builtin-model"))]
+fn download_summary(
+    _: blossom_semantic::SummaryModel,
+    _: PathBuf,
+    _: Arc<std::sync::atomic::AtomicBool>,
+) -> Task<Message> {
+    Task::none()
+}
+
 /// Checks and copies a model's files from `from` (spec S16 R8), off the
 /// window's thread: hashing a large model takes a while.
 #[cfg(feature = "builtin-model")]
@@ -6276,6 +6449,66 @@ mod tests {
             ModelChoice::from_config(Some("english-base")),
             Some(ModelChoice::Builtin(blossom_semantic::Model::EnglishBase))
         );
+    }
+
+    #[test]
+    fn the_settings_panel_writes_import_choices() {
+        // S20 R15: the summary model, its server, and Reset.
+        use crate::settings_panel::{ImportSetting, Section, SummaryChoice};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        edit::create(&path).unwrap();
+        let mut a = app();
+        a.config_path = Some(path.clone());
+        a.template.data_dir = Some(dir.path().to_path_buf());
+        let import = |m| Message::Setting(Setting::Import(m));
+        let _ = a.update(Message::Setting(Setting::Open));
+        let _ = a.update(Message::Setting(Setting::Section(Section::Import)));
+        let _ = a.view();
+        // No choice written: the default model.
+        assert_eq!(
+            SummaryChoice::from_config(a.config.import.summary.as_deref()),
+            Some(SummaryChoice::Builtin(
+                blossom_semantic::SummaryModel::SmolLm3
+            ))
+        );
+        let _ = a.update(import(ImportSetting::Summary(SummaryChoice::Server)));
+        assert_eq!(
+            Config::load(&path).unwrap().import.summary.as_deref(),
+            Some("server")
+        );
+        // Typing writes nothing until applied; an empty field is unset.
+        let _ = a.update(import(ImportSetting::Server("http://box:11434/v1".into())));
+        let _ = a.update(import(ImportSetting::ServerModel(" ".into())));
+        assert_eq!(Config::load(&path).unwrap().import.server, None);
+        let _ = a.update(import(ImportSetting::ApplyServer));
+        let c = Config::load(&path).unwrap().import;
+        assert_eq!(
+            (c.server.as_deref(), c.server_model),
+            (Some("http://box:11434/v1"), None)
+        );
+        let _ = a.view();
+        let _ = a.update(import(ImportSetting::Summary(SummaryChoice::Off)));
+        assert_eq!(a.config.import.summary.as_deref(), Some("off"));
+        // A download's progress and end; one that was cancelled says so.
+        a.summary_download = Some(SummaryDownload {
+            done: 0,
+            total: 1933,
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        let _ = a.update(import(ImportSetting::Progress(120, 1933)));
+        assert_eq!(a.summary_download.as_ref().map(|d| d.done), Some(120));
+        let _ = a.update(import(ImportSetting::Summary(SummaryChoice::Builtin(
+            blossom_semantic::SummaryModel::Lfm2,
+        ))));
+        let _ = a.view();
+        let _ = a.update(import(ImportSetting::Cancel));
+        let _ = a.update(import(ImportSetting::Downloaded(Err("stopped".into()))));
+        assert!(a.summary_download.is_none());
+        // Reset clears [import]: the defaults again.
+        let _ = a.update(Message::Setting(Setting::Reset(Section::Import)));
+        let c = Config::load(&path).unwrap().import;
+        assert_eq!((c.summary, c.server), (None, None));
     }
 
     #[test]

@@ -374,7 +374,7 @@ pub fn status_view(status: &Status) -> Option<Element<'_, Message>> {
 }
 
 /// A thin progress bar at `done` of `total`.
-fn bar<'a>(done: u64, total: u64) -> Element<'a, Message> {
+pub(crate) fn bar<'a>(done: u64, total: u64) -> Element<'a, Message> {
     let total = total.max(1);
     let permille = u16::try_from(done.min(total) * 1000 / total).unwrap_or(1000);
     progress_bar(0.0..=1000.0, f32::from(permille))

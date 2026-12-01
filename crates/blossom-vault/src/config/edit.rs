@@ -124,6 +124,22 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 
 # For server: the environment variable holding an API key, if the server needs one.
 # api_key_env = "OPENAI_API_KEY"
+
+[import]
+# Summaries of imported documents and emails. Built in (downloaded once, on
+# first use): smollm3 (steady, in the document's language, 1.9 GB, Apache-2.0)
+# or lfm2 (most detailed in English, 1.6 GB, LFM Open License). Or server (an
+# OpenAI-compatible server such as Ollama) or off (link and title only).
+# summary = "smollm3"
+
+# For server: the server's API address.
+# server = "http://localhost:11434/v1"
+
+# For server: the chat model's name.
+# server_model = "gemma3:4b"
+
+# For server: the environment variable holding an API key, if the server needs one.
+# api_key_env = "OPENAI_API_KEY"
 "#;
 
 /// A value to write.

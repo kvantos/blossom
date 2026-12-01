@@ -1,5 +1,5 @@
 //! The Settings panel: a list of sections on the left (Appearance, Editor,
-//! Agenda, Notes folder, Search by meaning), the chosen one on the right. A choice applies
+//! Agenda, Notes folder, Search by meaning, Import), the chosen one on the right. A choice applies
 //! at once and is written to `config.toml`; typed values (a server address)
 //! apply with Enter or the Apply button, so the vault isn't reopened at every
 //! key.
@@ -35,6 +35,8 @@ pub enum Section {
     Notes,
     /// The model for search by meaning.
     Search,
+    /// How imported files get their summaries (S20).
+    Import,
 }
 
 impl Section {
@@ -69,17 +71,29 @@ impl Section {
                     "passage_prefix",
                 ],
             )),
+            Section::Import => Some((
+                "import",
+                &[
+                    "summary",
+                    "server",
+                    "server_model",
+                    "api_key_env",
+                    "ocr",
+                    "languages",
+                ],
+            )),
             Section::Notes => None,
         }
     }
 
     /// Every section, in the order the panel lists them.
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::Appearance,
         Section::Editor,
         Section::Agenda,
         Section::Notes,
         Section::Search,
+        Section::Import,
     ];
 
     pub fn label(self) -> &'static str {
@@ -89,6 +103,7 @@ impl Section {
             Section::Agenda => "Agenda",
             Section::Notes => "Notes folder",
             Section::Search => "Search by meaning",
+            Section::Import => "Import",
         }
     }
 }
@@ -173,6 +188,106 @@ impl ModelChoice {
     }
 }
 
+/// What makes an import's summary: `[import] summary` (S20 R15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SummaryChoice {
+    /// A built-in model.
+    Builtin(blossom_semantic::SummaryModel),
+    /// An OpenAI-compatible server.
+    Server,
+    /// No summaries.
+    Off,
+}
+
+impl SummaryChoice {
+    /// The choices this build offers: without built-in models, a server
+    /// or none.
+    pub fn offered() -> Vec<SummaryChoice> {
+        let builtin: &[blossom_semantic::SummaryModel] = if cfg!(feature = "builtin-model") {
+            &blossom_semantic::SummaryModel::ALL
+        } else {
+            &[]
+        };
+        builtin
+            .iter()
+            .map(|m| SummaryChoice::Builtin(*m))
+            .chain([SummaryChoice::Server, SummaryChoice::Off])
+            .collect()
+    }
+
+    /// The choice `[import] summary` names; an unknown name is `None`.
+    pub fn from_config(summary: Option<&str>) -> Option<SummaryChoice> {
+        let Some(name) = summary.map(|m| m.trim().to_ascii_lowercase()) else {
+            return Some(SummaryChoice::Builtin(
+                blossom_semantic::SummaryModel::ALL[0],
+            ));
+        };
+        match name.as_str() {
+            "server" => Some(SummaryChoice::Server),
+            "off" => Some(SummaryChoice::Off),
+            n => blossom_semantic::SummaryModel::from_name(n).map(SummaryChoice::Builtin),
+        }
+    }
+
+    /// Its name in the config.
+    pub fn name(self) -> &'static str {
+        match self {
+            SummaryChoice::Builtin(m) => m.name(),
+            SummaryChoice::Server => "server",
+            SummaryChoice::Off => "off",
+        }
+    }
+
+    /// The built-in model it is, if one.
+    pub fn builtin(self) -> Option<blossom_semantic::SummaryModel> {
+        match self {
+            SummaryChoice::Builtin(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            SummaryChoice::Builtin(m) => format!(
+                "{}: {}. Built in, a one-time download of {} MB",
+                m.display_name(),
+                m.about(),
+                m.download_mb()
+            ),
+            SummaryChoice::Server => {
+                "A server: Ollama, or any OpenAI-compatible one. For bigger models, run them in Ollama and choose this."
+                    .to_string()
+            }
+            SummaryChoice::Off => "Off: imports get their link and title only".to_string(),
+        }
+    }
+}
+
+/// What the Import section does.
+#[derive(Clone, Debug)]
+pub enum ImportSetting {
+    /// What makes import summaries (S20 R15).
+    Summary(SummaryChoice),
+    /// The summary server's address field.
+    Server(String),
+    /// The summary server's model field.
+    ServerModel(String),
+    /// Write the two summary server fields.
+    ApplyServer,
+    /// Download the chosen summary model now.
+    Download,
+    /// Stop the summary model's download.
+    Cancel,
+    /// The summary model's download got this far (MB done, MB in all).
+    #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // no downloads
+    Progress(u64, u64),
+    /// The summary model's download ended: its name, or why not.
+    #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // no downloads
+    Downloaded(Result<String, String>),
+    /// Open a web page (a model's licence).
+    OpenLink(&'static str),
+}
+
 /// What the Settings panel does.
 #[derive(Clone, Debug)]
 pub enum Setting {
@@ -243,6 +358,8 @@ pub enum Setting {
     ShowModelFolder,
     /// Put the shown section back to its defaults (S10 R9).
     Reset(Section),
+    /// The Import section (S20).
+    Import(ImportSetting),
     /// Forget the earlier searches (S24 R7).
     ClearSearches,
     /// Add or take away the `AppImage`'s applications-menu entry (S24 R3).
@@ -291,6 +408,10 @@ pub struct Panel {
     pub passage_prefix: String,
     /// A model is being installed from a folder.
     pub installing: bool,
+    /// The summary server address being typed.
+    pub summary_server: String,
+    /// The summary server's model being typed.
+    pub summary_server_model: String,
     /// The time zone picker: every zone, filtered as you type.
     pub zones: combo_box::State<String>,
 }
@@ -316,6 +437,19 @@ pub struct SearchState<'a> {
     pub searches: usize,
 }
 
+/// What the Import section shows besides the panel's own fields.
+pub struct ImportState<'a> {
+    /// The config's `[import] summary`, or `None` for a name the app
+    /// doesn't know.
+    pub summary: Option<SummaryChoice>,
+    /// `server` and `server_model` as written in `[import]`.
+    pub saved_server: (&'a str, &'a str),
+    /// Whether the chosen built-in model is downloaded.
+    pub downloaded: bool,
+    /// A download under way: MB done and in all.
+    pub downloading: Option<(u64, u64)>,
+}
+
 /// Everything the panel shows.
 pub struct View<'a> {
     /// The body's height: most of the window, so a section rarely
@@ -336,10 +470,16 @@ pub struct View<'a> {
     pub config_path: Option<String>,
     /// The Search section.
     pub search: SearchState<'a>,
+    /// The Import section.
+    pub import: ImportState<'a>,
 }
 
 fn send(s: Setting) -> Message {
     Message::Setting(s)
+}
+
+fn send_import(s: ImportSetting) -> Message {
+    Message::Setting(Setting::Import(s))
 }
 
 /// The Settings panel.
@@ -360,6 +500,7 @@ pub fn view(v: View<'_>) -> Element<'_, Message> {
         Section::Agenda => agenda(v.settings, &v.panel.zones),
         Section::Notes => notes(v.folder, v.config_path),
         Section::Search => search_section(v.panel, &v.search),
+        Section::Import => import_section(v.panel, &v.import),
     };
     container(
         column![
@@ -743,6 +884,166 @@ fn search_section<'a>(p: &'a Panel, s: &SearchState<'a>) -> Element<'a, Message>
         .into(),
     );
     Column::with_children(parts).spacing(10).into()
+}
+
+/// How imported files get their summaries (S20 R15).
+fn import_section<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message> {
+    let choices = SummaryChoice::offered().into_iter().map(|c| {
+        let pick: Element<'a, Message> = radio(c.label(), c, s.summary, |c| {
+            send_import(ImportSetting::Summary(c))
+        })
+        .size(16)
+        .text_size(14)
+        .into();
+        let Some(m) = c.builtin() else {
+            return pick;
+        };
+        let (licence, url) = m.licence();
+        column![
+            pick,
+            row![
+                text("Licence:").size(12).style(dim),
+                crate::app::with_hint(
+                    button(text(licence).size(12).style(|t: &iced::Theme| text::Style {
+                        color: Some(style::link(t))
+                    }))
+                    .on_press(send_import(ImportSetting::OpenLink(url)))
+                    .padding(0)
+                    .style(button::text),
+                    "Downloading the model means accepting its licence",
+                ),
+            ]
+            .spacing(4)
+            .padding(iced::Padding::ZERO.left(26))
+            .align_y(iced::Center),
+        ]
+        .spacing(2)
+        .into()
+    });
+    let mut parts: Vec<Element<'a, Message>> = vec![
+        text(
+            "An imported document or email gets a short summary and tags, written on this \
+             computer by a small language model. The original file is kept beside the note.",
+        )
+        .size(13)
+        .into(),
+        heading("Summaries"),
+        Column::from_iter(choices).spacing(8).into(),
+    ];
+    if s.summary.is_none() {
+        parts.push(
+            text("The settings file names a summary model this build doesn't offer; choose one above.")
+                .size(12)
+                .style(dim)
+                .into(),
+        );
+    }
+    match s.summary {
+        Some(SummaryChoice::Server) => parts.push(summary_server_fields(p, s.saved_server)),
+        Some(SummaryChoice::Builtin(m)) => parts.push(summary_model_state(m, s)),
+        Some(SummaryChoice::Off) | None => {}
+    }
+    Column::with_children(parts).spacing(10).into()
+}
+
+/// Whether the summary model is there, with its download and progress.
+fn summary_model_state<'a>(
+    m: blossom_semantic::SummaryModel,
+    s: &ImportState<'a>,
+) -> Element<'a, Message> {
+    let note = |t: String| -> Element<'a, Message> { text(t).size(13).style(dim).into() };
+    if let Some((done, total)) = s.downloading {
+        return column![
+            row![
+                note(format!(
+                    "Downloading {}: {done} of {total} MB",
+                    m.display_name()
+                )),
+                button(text("Cancel").size(12))
+                    .on_press(send_import(ImportSetting::Cancel))
+                    .padding([2, 8])
+                    .style(crate::style::outline),
+            ]
+            .spacing(10)
+            .align_y(iced::Center),
+            search::bar(done, total),
+        ]
+        .spacing(6)
+        .into();
+    }
+    if s.downloaded {
+        return note(format!(
+            "{} is downloaded; summaries are written on this computer.",
+            m.display_name()
+        ));
+    }
+    column![
+        note(
+            "Not downloaded yet. It downloads by itself the first time an import needs a \
+             summary, or now:"
+                .to_string()
+        ),
+        button(text(format!("Download now ({} MB)", m.download_mb())).size(13))
+            .on_press(send_import(ImportSetting::Download))
+            .padding([4, 12])
+            .style(button::primary),
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// The summary server's address and model, applied together.
+fn summary_server_fields<'a>(p: &'a Panel, saved: (&str, &str)) -> Element<'a, Message> {
+    let field = |label, placeholder, value: &'a str, on: fn(String) -> ImportSetting| {
+        row![
+            text(label).size(13).width(70),
+            text_input(placeholder, value)
+                .on_input(move |s| send_import(on(s)))
+                .on_submit(send_import(ImportSetting::ApplyServer))
+                .size(13)
+                .padding([4, 8]),
+        ]
+        .spacing(8)
+        .align_y(iced::Center)
+    };
+    let changed = (p.summary_server.trim(), p.summary_server_model.trim())
+        != (saved.0.trim(), saved.1.trim());
+    let mut apply = button(text("Apply").size(13))
+        .padding([4, 12])
+        .style(button::primary);
+    if changed {
+        apply = apply.on_press(send_import(ImportSetting::ApplyServer));
+    }
+    column![
+        field(
+            "Address",
+            blossom_semantic::DEFAULT_URL,
+            &p.summary_server,
+            ImportSetting::Server
+        ),
+        field(
+            "Model",
+            blossom_semantic::DEFAULT_CHAT_MODEL,
+            &p.summary_server_model,
+            ImportSetting::ServerModel
+        ),
+        row![
+            text("Empty fields use the defaults shown (Ollama on this computer).")
+                .size(12)
+                .style(dim)
+                .width(Fill),
+            apply,
+        ]
+        .spacing(8)
+        .align_y(iced::Center),
+        text(
+            "A server that needs an API key: set api_key_env under [import] in the settings file."
+        )
+        .size(12)
+        .style(dim),
+    ]
+    .spacing(8)
+    .into()
 }
 
 /// Whether the built-in model is there, with its download and progress.

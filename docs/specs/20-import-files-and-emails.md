@@ -62,6 +62,12 @@ Bring an email, PDF or office document into your notes. The original is kept in 
     - `lfm2`: LFM2-2.6B, 1.6 GB, the most detailed in English, LFM Open License (free under $10M a year in company revenue).
     - Qwen3 and Gemma aren't built in. Server covers bigger models; its default becomes Ollama's `gemma3:4b`.
     - The bake-off's extra code (Qwen3, Gemma 3 and Phi loaders) is removed.
+- **Settings → Import** (a section after Search by meaning; its own `Reset to defaults` clears `[import]`):
+  - **Summaries:** one radio list with the built-in models, Server and Off. Each model's line gives what it is good at, its download size and its licence. The licence name links to the licence page.
+  - Under the chosen model: *Downloaded*, or **Download now (1933 MB)** with a progress bar and **Cancel**. Downloading runs in the background, so you can close Settings. It is kept to one download at a time, and a finished file isn't fetched again. Otherwise the model downloads by itself the first time an import needs a summary (R11).
+  - **Server:** address and model fields with **Apply**, like Search's. Empty fields mean Ollama on this computer with `gemma3:4b`. An API key goes in `api_key_env` in the settings file.
+  - **Off:** "Imports get their link and title only."
+  - The OCR engine and Tesseract's languages are added here with R13.
 - **Tags without a model:** for R5 the vault's tags are also ranked by meaning against the text with the search model already in use. That keeps tags consistent even when the summary model is off.
 - **Search (R7):** `blossom-index` gets an `attachment_text` field for the importing heading. The extracted text is cached as `<index dir>/text/<sha256>.txt`.
 - Config `[import]`: `summary = "english" | "english-better" | "multilingual" | "multilingual-better" | "server" | "off"`, `ocr = "auto" | "builtin" | "tesseract" | "off"`, `languages = ["eng", "rus"]`. Defaults need none of it.
@@ -86,7 +92,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - [ ] Capture template placeholders and the built-in Import template → R10
 - [x] App: the drop banner (Attach to this note / Import as a note / Cancel; with no note open a drop imports), **Import…** in the sidebar and Ctrl+Shift+I / ⌘I, one capture per file in turn, Discard removes the copies, an already-imported file opens its note (test `a_dropped_file_is_imported_through_capture`) → R8
 - [ ] Background summary in the capture editor → R11
-- [ ] Summary model: download, load, prompt, tags; Server and Off; Settings → Import → R5, R6, R15
+- [x] Summary model: download, load, prompt, tags; Server and Off (`blossom_semantic::summary`, `summarise`); Settings → Import with each model's licence, download with progress and Cancel, server fields, Reset; `[import]` in the settings file's template; test `the_settings_panel_writes_import_choices`, screenshot `settings-import` → R5, R6, R15
 - [ ] Attachment text in the index (words and meaning) → R7
 - [ ] OCR: built-in and tesseract; images from scanned PDFs → R13
 - [x] Limit 100 MB per file (app and `blsm`); fuzz target `import` (email reader, HTML→Org, plain text: no panics, never a heading; 855,790 runs, none failed) → R16

@@ -56,6 +56,7 @@ SCREENS = {
     "settings-agenda": {"BLOSSOM_SCREENSHOT_APPEARANCE": "1", "BLOSSOM_SCREENSHOT_SECTION": "agenda"},
     "settings-notes": {"BLOSSOM_SCREENSHOT_APPEARANCE": "1", "BLOSSOM_SCREENSHOT_SECTION": "notes"},
     "settings-search": {"BLOSSOM_SCREENSHOT_APPEARANCE": "1", "BLOSSOM_SCREENSHOT_SECTION": "search"},
+    "settings-import": {"BLOSSOM_SCREENSHOT_APPEARANCE": "1", "BLOSSOM_SCREENSHOT_SECTION": "import"},
     "new-file": {"BLOSSOM_SCREENSHOT_NEW_FILE": "recipes"},
     "menu-heading": {"BLOSSOM_SCREENSHOT_MENU": "heading"},
     "headings-status": {"BLOSSOM_SCREENSHOT_SORT": "status"},

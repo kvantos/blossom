@@ -133,6 +133,7 @@ impl Plan {
                     "agenda" => Some(crate::settings_panel::Section::Agenda),
                     "editor" => Some(crate::settings_panel::Section::Editor),
                     "search" => Some(crate::settings_panel::Section::Search),
+                    "import" => Some(crate::settings_panel::Section::Import),
                     _ => None,
                 }),
             diagram: std::env::var("BLOSSOM_SCREENSHOT_DIAGRAM").ok(),

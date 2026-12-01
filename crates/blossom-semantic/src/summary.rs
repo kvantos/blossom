@@ -63,12 +63,12 @@ impl SummaryModel {
         }
     }
 
-    /// What it is good at, shown in Settings.
+    /// What it is good at, shown in Settings after its name.
     #[must_use]
     pub fn about(self) -> &'static str {
         match self {
-            SummaryModel::SmolLm3 => "Steady summaries in the document's own language",
-            SummaryModel::Lfm2 => "The most detailed summaries, in English",
+            SummaryModel::SmolLm3 => "steady summaries in the document's own language",
+            SummaryModel::Lfm2 => "the most detailed summaries, in English",
         }
     }
 
