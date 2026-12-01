@@ -27,7 +27,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - R12 Text from PDFs comes from a pure-Rust reader. Layout doesn't matter, only the text.
 - R13 **Scans** (a PDF page without a text layer, or an image) are OCR'd. The built-in engine, `ocrs`, reads English (Latin alphabet) with no setup. For other languages (Slavic, Chinese, Japanese, …) you install Tesseract and its language packs (`brew install tesseract tesseract-lang`; `pacman -S tesseract tesseract-data-rus tesseract-data-chi_sim tesseract-data-jpn`), and Blossom uses it when it is on PATH, with every language installed for it. When the built-in engine finds no readable text, the note says how to install Tesseract. Settings → Import shows the engine in use and Tesseract's languages (*user, 2026-11-30*).
 - R14 `.doc` and `.rtf` need `pandoc` (`brew install pandoc`, `pacman -S pandoc`). Without it the file is still imported with its link and title. The note says *"No summary: install pandoc to read .doc files"*.
-- R15 Summaries come from a local model run by candle, downloaded once on first use like the search models (S09). The default is small and English-only. Bigger and multilingual models are options, and so is Server (Ollama, LM Studio). Off (link and title only) also works (*user, 2026-11-30*).
+- R15 Summaries come from a local model run by candle, downloaded once on first use like the search models (S09). Several built-in models are offered, as for search (S16): a small default and bigger and multilingual ones. Server (Ollama, LM Studio) and Off (link and title only) are also choices. Settings shows each model's size, languages and licence. Whoever downloads a model accepts its licence (*user, 2026-11-30*). What matters most is that summaries are **stable and predictable**: the same kind of document gets the same kind of summary, with no drifting and no repeating (*user, 2026-11-30*).
 
 ### Safety
 - R16 Imported files are untrusted. Parsing runs in the worker with size and time limits: 100 MB per file, 500 pages, 60 s for OCR per page. When a file is too big or broken, it is imported with its link and the note says why. A broken file never crashes the app. The email and DOCX readers have fuzz targets (S11).
@@ -40,7 +40,28 @@ Bring an email, PDF or office document into your notes. The original is kept in 
   - pdf: `lopdf` with a small text extractor (or `pdf-extract`);
   - doc/rtf: `pandoc -t plain` when it's on PATH.
 - **OCR** in `blossom-import::ocr`: built-in `ocrs` (pure Rust on `rten`, ~10 MB of models downloaded on first use; English) or `tesseract` when it's on PATH, given the languages from `tesseract --list-langs` (`-l eng+rus+chi_sim+jpn`; it picks the best match per word). `ocr = "auto"` uses Tesseract when it exists, else `ocrs`. The PDF pages without text need rasterising first. Pure-Rust PDF rendering is weak, so scanned PDFs get their embedded page images (scanners store one JPEG or CCITT image per page) and are OCR'd from those.
-- **Summary** in `blossom-semantic::summary` (it already has candle, tokenizers and the download code). Models, all GGUF Q4_K_M, pinned by revision and SHA-256 like S16's: **English (default)** SmolLM2-360M-Instruct (~0.27 GB, Apache-2.0, `quantized_llama`); **English, better** SmolLM2-1.7B-Instruct (~1.0 GB); **Multilingual** Qwen3-1.7B (~1.1 GB, `quantized_qwen3`); **Multilingual, better** Qwen3-4B (~2.5 GB). A summary test set (fixture documents → summaries that must name the key subject) decides whether 360M is good enough as the default. If it isn't, the default becomes SmolLM2-1.7B. The prompt asks for 2–4 sentences in the document's language and for tags as JSON, chosen from the vault's tag list first. The first ~3,000 tokens of text are used; for longer documents also the first page of each section. Rough speed on a laptop CPU: 3–8 s for 360M, 15–40 s for 1.7B, about a minute for 4B.
+- **Summary** in `blossom-semantic::summary` (it already has candle, tokenizers and the download code). Models are GGUF `Q4_K_M` files, pinned by revision and SHA-256 like S16's, each with its own chat template. Greedy decoding with a repeat penalty, so the same input always gives the same summary. The prompt asks for 2–4 sentences in the document's language and for tags, chosen from the vault's tag list first. The first ~2,000 tokens of text are used.
+- **Choosing the models (bake-off).** The first test set (5 short English documents) ruled out SmolLM2-360M, which copied documents and took 35 s to read a prompt. Qwen3 passed but drifts and repeats itself in real use (*user*). Next round, candidates that candle 0.11 runs from GGUF, around 2B parameters (each run capped at 5 GB of memory, since Qwen3-4B once used up the machine's memory):
+  - Gemma 3 1B and 4B (Gemma terms): expected to be the most stable.
+  - LFM2-2.6B (LFM Open License: free below $10M company revenue).
+  - SmolLM3-3B (Apache-2.0; 6 European languages).
+  - Phi-4-mini 3.8B (MIT).
+  - Qwen3-1.7B (Apache-2.0) as the baseline.
+  - Not possible in candle 0.11: Gemma 4 / 3n (no GGUF loader), Granite 4. Zephyr is 7B and dated; DeepSeek has no small summary model.
+  - The test set grows to cover long documents (over 2,000 tokens), a Russian and a Chinese document, and a messy email. A summary fails if it misses the key subject, copies the document, repeats a phrase, runs past 600 characters, or loses the `Summary:`/`Tags:` form.
+  - The winners become the Settings choices: a default and up to three others.
+  - **Round 2 results (2026-11-30, 9 documents, laptop CPU):**
+    - SmolLM3-3B passed all 9. It wrote Russian and Chinese summaries in the document's language, with no drift and the same form every time. About 20 s a document, 140 s for the long one.
+    - LFM2-2.6B passed 8. It was the most detailed in English and the fastest of the good ones (about 20 s, 72 s for the long one). It answered Russian and Chinese documents in English, with small mistakes in facts.
+    - Gemma 3 4B gave good summaries and kept Russian in Russian, but its form slipped (a stray `<`, tags as `<travel>`). It took 25–40 s a document and ran out of memory (7 GB) on the long one. Candle's loader needed a copy (`gemma3.rs`) with smaller rotation tables just to load it.
+    - Qwen3-1.7B was the fastest (10 s), but it drifted: Chinese characters in an English summary of a Russian letter.
+    - Gemma 3 1B copied the documents and broke down on the long one: out.
+    - Phi-4-mini: candle 0.11 can't run it (tied output weights, partial rotation): out.
+  - **Chosen (user, 2026-12-01):**
+    - `smollm3`, the default: SmolLM3-3B, 1.9 GB, English, French, Spanish, German, Italian, Portuguese (and it kept Russian and Chinese), Apache-2.0.
+    - `lfm2`: LFM2-2.6B, 1.6 GB, the most detailed in English, LFM Open License (free under $10M a year in company revenue).
+    - Qwen3 and Gemma aren't built in. Server covers bigger models; its default becomes Ollama's `gemma3:4b`.
+    - The bake-off's extra code (Qwen3, Gemma 3 and Phi loaders) is removed.
 - **Tags without a model:** for R5 the vault's tags are also ranked by meaning against the text with the search model already in use. That keeps tags consistent even when the summary model is off.
 - **Search (R7):** `blossom-index` gets an `attachment_text` field for the importing heading. The extracted text is cached as `<index dir>/text/<sha256>.txt`.
 - Config `[import]`: `summary = "english" | "english-better" | "multilingual" | "multilingual-better" | "server" | "off"`, `ocr = "auto" | "builtin" | "tesseract" | "off"`, `languages = ["eng", "rus"]`. Defaults need none of it.
@@ -78,4 +99,5 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - Documents and other files are copied and get a heading with their file name and the source properties; their summaries and tags are stage 2.
 
 ## Decisions
-- 2026-11-30 (user): copy, don't move; new tags allowed; emails get a summary too; default summary model small and English-only, with bigger and multilingual options; OCR is `ocrs` for English, and Tesseract (installed by the user, found on PATH) for every other language; `.doc` through optional pandoc.
+- 2026-12-01 (user): summary models SmolLM3-3B (default) and LFM2-2.6B, after the bake-off.
+- 2026-11-30 (user): copy, don't move; new tags allowed; emails get a summary too; several summary models offered like search's, stability first, the downloader accepts each model's licence (replaces "small and English-only default"); OCR is `ocrs` for English, and Tesseract (installed by the user, found on PATH) for every other language; `.doc` through optional pandoc.

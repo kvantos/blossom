@@ -43,6 +43,8 @@ pub struct Config {
     pub agenda: AgendaConfig,
     /// `[headings]`: the heading list (S21).
     pub headings: HeadingsConfig,
+    /// `[import]`: summaries and OCR for imported files (S20).
+    pub import: ImportConfig,
 }
 
 /// The `[agenda]` table, read by the app. The app checks the values and
@@ -104,6 +106,28 @@ pub struct AppearanceConfig {
     /// The top bar's labels: `none` (default; a hint on hover), `below` or
     /// `beside` the icons.
     pub top_bar_labels: Option<String>,
+}
+
+/// `[import]`: how imported files get their summaries (S20 R15) and are
+/// read when scanned (R13). None of it is needed: the defaults are the
+/// `SmolLM3` summary model and OCR by whatever is installed.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ImportConfig {
+    /// `smollm3` (default), `lfm2`, `server` or `off`.
+    pub summary: Option<String>,
+    /// For `server`: an OpenAI-compatible API base, default
+    /// `http://localhost:11434/v1` (Ollama).
+    pub server: Option<String>,
+    /// For `server`: the chat model name, default `gemma3:4b`.
+    pub server_model: Option<String>,
+    /// For `server`: the environment variable holding an API key.
+    pub api_key_env: Option<String>,
+    /// `auto` (default), `builtin`, `tesseract` or `off`.
+    pub ocr: Option<String>,
+    /// Tesseract's languages, e.g. `["eng", "rus"]`; default: all
+    /// installed.
+    pub languages: Option<Vec<String>>,
 }
 
 /// The `[semantic]` table. Every field is optional; with none, search by

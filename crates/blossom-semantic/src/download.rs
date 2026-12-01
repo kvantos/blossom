@@ -127,13 +127,48 @@ fn download_files(
     dir: &Path,
     progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
 ) -> Result<(), SemanticError> {
+    let sources: Vec<(&str, ModelFile)> = files.iter().map(|f| (base, *f)).collect();
+    fetch(&sources, dir, progress)
+}
+
+/// Downloads a summary model (S20 R15): its weights and tokenizer come
+/// from different repositories.
+///
+/// # Errors
+///
+/// As [`download`].
+pub fn download_summary(
+    model: crate::SummaryModel,
+    data_dir: &Path,
+    progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
+) -> Result<(), SemanticError> {
+    let bases: Vec<(String, ModelFile)> = model
+        .files()
+        .iter()
+        .map(|f| {
+            (
+                format!("https://huggingface.co/{}/resolve/{}", f.repo, f.revision),
+                f.file,
+            )
+        })
+        .collect();
+    let sources: Vec<(&str, ModelFile)> = bases.iter().map(|(b, f)| (b.as_str(), *f)).collect();
+    fetch(&sources, &model.dir(data_dir), progress)
+}
+
+/// Downloads each `(base, file)` from `base/<name>` into `dir`.
+fn fetch(
+    sources: &[(&str, ModelFile)],
+    dir: &Path,
+    progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
+) -> Result<(), SemanticError> {
     fs::create_dir_all(dir)?;
     let config = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    let total = files.iter().map(|f| f.size).sum();
+    let total = sources.iter().map(|(_, f)| f.size).sum();
     let mut done = 0;
     let tell =
         |progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>, done: u64, step: Step| {
@@ -144,7 +179,7 @@ fn download_files(
             });
         };
     let mut connected = false;
-    for f in files {
+    for &(base, f) in sources {
         let path = dir.join(f.name);
         if fs::metadata(&path).is_ok_and(|m| m.len() == f.size) {
             done += f.size;

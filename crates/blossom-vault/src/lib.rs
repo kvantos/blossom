@@ -10,6 +10,7 @@
 pub mod attach;
 pub mod config;
 mod conflict;
+pub mod convert;
 mod ignore;
 mod import;
 pub mod ops;

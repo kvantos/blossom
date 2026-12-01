@@ -7055,6 +7055,8 @@ mod tests {
                     entry: format!("* {name}\n"),
                     title: name.into(),
                     kind: blossom_vault::ImportKind::Email,
+                    text: String::new(),
+                    problem: None,
                     written: vec![format!("attachments/inbox/{name}")],
                 }),
             })

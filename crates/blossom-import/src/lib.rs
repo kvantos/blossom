@@ -2,6 +2,7 @@
 //! `blossom-core`, this crate does no file I/O: it takes bytes and gives
 //! text; `blossom-vault` stores the original and files the entry.
 
+pub mod document;
 pub mod email;
 pub mod html;
 
@@ -128,11 +129,16 @@ pub fn email_entry(
     out
 }
 
-/// The entry for a file that isn't an email (S20 R2, R4): its title and
-/// where it is. The summary and tags come later (stage 2 of S20).
+/// The entry for a file that isn't an email (S20 R2, R4): its title,
+/// where it is, and `note` (why there is no summary) when there is one.
 #[must_use]
-pub fn file_entry(title: &str, source: &Source) -> String {
-    heading(title, &[], source)
+pub fn file_entry(title: &str, source: &Source, note: Option<&str>) -> String {
+    let mut out = heading(title, &[], source);
+    if let Some(note) = note {
+        out.push_str(note);
+        out.push('\n');
+    }
+    out
 }
 
 /// `* title` with a property drawer: `props`, then the source's.

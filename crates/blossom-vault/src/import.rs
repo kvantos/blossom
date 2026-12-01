@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use blossom_import::document::{self, Extracted, Problem};
 use blossom_import::{Kind, Source, email, file_stem};
 use chrono::NaiveDateTime;
 use sha2::{Digest, Sha256};
@@ -22,6 +23,11 @@ pub struct Prepared {
     pub title: String,
     /// What was imported.
     pub kind: Kind,
+    /// The text taken from it (a document's text, an email's body), for
+    /// the summary and search (S20 R7, R15).
+    pub text: String,
+    /// Why there is no text, or only some.
+    pub problem: Option<Problem>,
     /// The vault-relative paths of the files stored for it.
     pub written: Vec<String>,
 }
@@ -107,16 +113,22 @@ impl Vault {
             });
         }
         let kind = Kind::of(name, bytes);
-        let mail = (kind == Kind::Email).then(|| email::read(bytes)).flatten();
-        let stem_of_name = name.rsplit_once('.').map_or(name, |(s, _)| s);
-        let title = mail
-            .as_ref()
-            .map_or_else(|| stem_of_name.trim().to_string(), |m| m.subject.clone());
         let ext = name
             .rsplit_once('.')
             .map(|(_, e)| e.to_ascii_lowercase())
             .filter(|e| !e.is_empty() && e.len() <= 8)
             .unwrap_or_else(|| "bin".to_string());
+        let mail = (kind == Kind::Email).then(|| email::read(bytes)).flatten();
+        let doc = match kind {
+            Kind::Pdf | Kind::Document => read_document(&ext, &sha, bytes),
+            Kind::Email | Kind::Other => Extracted::default(),
+        };
+        let stem_of_name = name.rsplit_once('.').map_or(name, |(s, _)| s);
+        let title = match (&mail, &doc.title) {
+            (Some(m), _) => m.subject.clone(),
+            (None, Some(t)) => t.clone(),
+            (None, None) => stem_of_name.trim().to_string(),
+        };
         let mut written = Vec::new();
         let result = (|| {
             let (path, link) = self.attach(
@@ -141,7 +153,7 @@ impl Vault {
                     }
                     blossom_import::email_entry(m, &source, &links)
                 }
-                None => blossom_import::file_entry(&title, &source),
+                None => blossom_import::file_entry(&title, &source, doc.problem.map(Problem::note)),
             };
             Ok::<String, crate::WriteError>(entry)
         })();
@@ -150,6 +162,8 @@ impl Vault {
                 entry,
                 title,
                 kind,
+                text: mail.map_or(doc.text, |m| m.body),
+                problem: doc.problem,
                 written,
             }),
             Err(e) => {
@@ -168,6 +182,24 @@ impl Vault {
             }
         }
     }
+}
+
+/// A document's text: read here, or for `.doc` and `.rtf` by an outside
+/// program from a temporary copy (S20 R2, R14).
+fn read_document(ext: &str, sha: &str, bytes: &[u8]) -> Extracted {
+    if !matches!(ext, "doc" | "rtf") {
+        return document::extract(ext, bytes);
+    }
+    let tmp = std::env::temp_dir().join(format!("blossom-import-{}.{ext}", &sha[..16]));
+    if std::fs::write(&tmp, bytes).is_err() {
+        return Extracted {
+            problem: Some(Problem::Broken),
+            ..Extracted::default()
+        };
+    }
+    let doc = crate::convert::outside(&tmp, ext);
+    let _ = std::fs::remove_file(&tmp);
+    doc
 }
 
 #[cfg(test)]
