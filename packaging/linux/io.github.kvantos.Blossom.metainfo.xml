@@ -16,6 +16,7 @@
       <li>An agenda by week, month, quarter or year, with a timeline of ongoing work</li>
       <li>Capture into the open file; move headings by dragging, with undo</li>
       <li>Inline images and diagrams stored as Excalidraw files</li>
+      <li>Import emails and documents as notes, with a summary, and find them by their text</li>
     </ul>
     <p>It comes with blsm, a command-line tool for search, agenda and capture.</p>
   </description>
@@ -31,6 +32,18 @@
     <binary>blsm</binary>
   </provides>
   <releases>
+    <release version="0.5.0" date="2026-12-07">
+      <description>
+        <p>Import emails, PDFs, Word, OpenDocument, RTF and pictures as notes,
+        with a short summary written on your computer and scanned pages read
+        by OCR; search finds imported files by their text. Old Word .doc files
+        are read without other programs. Code blocks get syntax colours. The
+        heading list can be sorted and filtered, with Note and Journal labels.
+        The agenda gains shading, the current week and smoother scrolling, and
+        search remembers recent queries. Many smaller fixes from a code
+        review.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-11-28">
       <description>
         <p>New items go into the file you are looking at, and headings move by
