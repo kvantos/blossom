@@ -1,8 +1,9 @@
 //! Outside programs that read old document formats (S20 R14): pandoc for
-//! `.rtf`; antiword, catdoc or `LibreOffice` for `.doc`; and Tesseract for
-//! scans (R13). Each is used only when it is on PATH, and is stopped after
-//! [`LIMIT`].
+//! `.rtf`; antiword, catdoc or `LibreOffice` for a `.doc` Blossom can't
+//! read itself (Word 95 and older, S25 R7); and Tesseract for scans (R13).
+//! Each is used only when it is on PATH, and is stopped after [`LIMIT`].
 
+use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -75,9 +76,10 @@ fn run(mut cmd: Command) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
-/// The text of the `.doc` or `.rtf` file at `path` (`ext` is its kind).
-/// [`Problem::NeedsPandoc`] or [`Problem::NeedsDocTool`] when no program
-/// that reads it is installed; [`Problem::Broken`] when it fails.
+/// The text of the `.doc` or `.rtf` file at `path` (`ext` is its kind),
+/// which is alone in a private folder. [`Problem::NeedsPandoc`] or
+/// [`Problem::NeedsDocTool`] when no program that reads it is installed;
+/// [`Problem::Broken`] or [`Problem::DocUnreadable`] when they fail.
 #[must_use]
 pub fn outside(path: &Path, ext: &str) -> Extracted {
     let failed = |problem| Extracted {
@@ -113,16 +115,39 @@ pub fn outside(path: &Path, ext: &str) -> Extracted {
     if let Some(p) = find("soffice").or_else(|| find("libreoffice")) {
         tried = true;
         let mut cmd = Command::new(p);
-        cmd.args(["--headless", "--cat"]).arg(path);
+        // A profile of its own: without one, a LibreOffice the user has
+        // open takes the job and this one exits with nothing (S25 R7).
+        let profile = path.with_file_name("libreoffice-profile");
+        cmd.arg(format!("-env:UserInstallation={}", file_url(&profile)))
+            .args(["--headless", "--cat"])
+            .arg(path);
         if let Some(t) = run(cmd).filter(|t| !t.trim().is_empty()) {
             return from_text(&t);
         }
     }
     failed(if tried {
-        Problem::Broken
+        Problem::DocUnreadable
     } else {
         Problem::NeedsDocTool
     })
+}
+
+/// `path` as a `file://` URL, as `LibreOffice` takes it.
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from(if path.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 /// Tesseract, found on PATH (S20 R13).
@@ -220,6 +245,19 @@ mod tests {
         assert_eq!(
             t.read(&page, &["deu".to_string()]).as_deref(),
             Some("stdout -l deu\nP5")
+        );
+    }
+
+    #[test]
+    fn libreoffice_gets_a_profile_url() {
+        // S25 R7.
+        assert_eq!(
+            file_url(Path::new("/tmp/blossom import/é.doc")),
+            "file:///tmp/blossom%20import/%C3%A9.doc"
+        );
+        assert_eq!(
+            file_url(Path::new(r"C:\Users\Ann\x")),
+            "file:///C:/Users/Ann/x"
         );
     }
 

@@ -1,6 +1,6 @@
-//! blossom-import's file readers on any input (S20 R16): the DOCX, ODT and
-//! PDF text readers and the scan decoders never panic, and every picture
-//! they give has `width × height` pixels.
+//! blossom-import's file readers on any input (S20 R16, S25 R7): the DOCX,
+//! ODT, PDF and DOC text readers and the scan decoders never panic, and
+//! every picture they give has `width × height` pixels.
 //!
 //! Input layout: one byte that picks the reader, then the file.
 #![no_main]
@@ -22,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((&pick, file)) = data.split_first() else {
         return;
     };
-    match pick % 4 {
+    match pick % 5 {
         0 => {
             let d = document::extract("docx", file);
             assert!(d.text.len() <= document::MAX_TEXT + 4);
@@ -42,10 +42,14 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
         }
-        _ => {
+        3 => {
             if let Some(p) = scan::picture(file) {
                 check(&p);
             }
+        }
+        _ => {
+            let d = document::extract("doc", file);
+            assert!(d.text.len() <= document::MAX_TEXT + 4);
         }
     }
 });

@@ -243,9 +243,11 @@ ready. Importing the same file twice opens the first note instead.
   tesseract-ocr-rus`); Blossom uses it when it's installed.
 - **Search** finds an imported file by the words inside it, not just by its
   note.
-- **Old formats**: `.rtf` needs pandoc, `.doc` needs antiword, catdoc or
-  LibreOffice. Without them the file is still imported, with a line saying
-  what to install.
+- **Old formats**: Word `.doc` files from Word 97 to 2003 are read with
+  nothing to install. Older ones (Word 95 and before) need antiword, catdoc
+  or LibreOffice, and `.rtf` needs pandoc. Without them the file is still
+  imported, and its note says what to install, or to save the file as
+  `.docx` in Word or LibreOffice and import that instead.
 - Files over 100 MB aren't imported, only the first 500 pages are read, and
   a file that takes over a minute to read is imported with its link only.
 

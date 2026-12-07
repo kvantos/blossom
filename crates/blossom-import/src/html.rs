@@ -250,6 +250,7 @@ impl Writer {
     /// Ends the line being built (if any).
     fn end_line(&mut self) {
         let line = std::mem::take(&mut self.line);
+        self.links_restart();
         let line = line.trim_end();
         if line.is_empty() && !self.pre {
             return;
@@ -374,9 +375,12 @@ impl Writer {
 
     /// In a table row, the text so far is the last cell's.
     fn end_cell(&mut self) {
-        if let Some(cells) = &mut self.cells {
+        if self.cells.is_some() {
             let text = std::mem::take(&mut self.line).trim().replace('|', "¦");
-            cells.push(text);
+            self.links_restart();
+            if let Some(cells) = &mut self.cells {
+                cells.push(text);
+            }
         }
     }
 
@@ -389,11 +393,22 @@ impl Writer {
         self.line.push(m);
     }
 
+    /// The line was flushed: open links' labels go on from the new line's
+    /// start, as their earlier text has gone out with the old one.
+    fn links_restart(&mut self) {
+        for link in &mut self.links {
+            link.1 = 0;
+        }
+    }
+
     fn close_link(&mut self) {
         let Some((href, start)) = self.links.pop() else {
             return;
         };
-        let start = start.min(self.line.len());
+        let mut start = start.min(self.line.len());
+        while !self.line.is_char_boundary(start) {
+            start -= 1;
+        }
         let label = self.line[start..].trim().to_string();
         self.line.truncate(start);
         let href = href.trim();
@@ -460,5 +475,22 @@ mod tests {
         assert_eq!(to_org("<p>x<!-- y --></p><p"), "x");
         assert_eq!(to_org("&#x263A; &#9731; &bogus; &"), "☺ ☃ &bogus; &");
         assert_eq!(to_org(""), "");
+    }
+
+    #[test]
+    fn a_link_across_a_line_break() {
+        // S25 R1: the line ends inside the link; its label is what follows.
+        assert_eq!(
+            to_org("Hello<a href=\"mailto:a@x\">Anna<br>Привет</a>"),
+            "HelloAnna\n[[mailto:a@x][Привет]]"
+        );
+        assert_eq!(
+            to_org("<a href=\"u\">one<p>two three</p>four</a> end"),
+            "one\n\ntwo three\n\n[[u][four]] end"
+        );
+        assert_eq!(
+            to_org("<table><tr><td>ab<a href=\"u\">cd</td><td>é</a></td></tr></table>"),
+            "| abcd | [[u][é]] |"
+        );
     }
 }

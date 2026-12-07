@@ -64,14 +64,20 @@ impl Prepared {
             ..Context::default()
         };
         let e = capture::expand(template, &ctx);
-        let mut block = String::from(":PROPERTIES:\n");
-        for p in drawer(&self.entry) {
-            block.push_str(p);
-            block.push('\n');
-        }
-        block.push_str(":END:");
         let lines: Vec<&str> = e.text.split('\n').collect();
         let at = lines.iter().position(|l| l.starts_with('*')).unwrap_or(0);
+        // A template with a drawer of its own gets these properties in it,
+        // as Org reads only the first drawer (S25 R10).
+        let own = lines
+            .get(at + 1)
+            .is_some_and(|l| l.trim() == ":PROPERTIES:");
+        let mut props = drawer(&self.entry);
+        if !own {
+            props.insert(0, ":PROPERTIES:");
+            props.push(":END:");
+        }
+        let block = props.join("\n");
+        let at = if own { at + 1 } else { at };
         let head = lines[..=at].join("\n");
         let tail = lines[at + 1..].join("\n");
         let mut text = format!("{head}\n{block}");
@@ -129,19 +135,38 @@ pub fn sha256(bytes: &[u8]) -> String {
     out
 }
 
+/// What a file gives search (S20 R7).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileText {
+    /// Its text; empty for a scan, a broken file, and anything that isn't
+    /// a PDF or document (an email's body is its note).
+    pub text: String,
+    /// When it has none only for want of an outside program: the programs
+    /// that would read it (S25 R6).
+    pub readers: Vec<String>,
+}
+
 /// The text of a file named `name` with contents `bytes` (hash `sha`),
-/// for search (S20 R7): a PDF's or document's text, `None` for anything
-/// else (an email's body is its note).
+/// for search (S20 R7).
 #[must_use]
-pub fn file_text(name: &str, sha: &str, bytes: &[u8]) -> Option<String> {
+pub fn file_text(name: &str, sha: &str, bytes: &[u8]) -> FileText {
     let ext = match Kind::of(name, bytes) {
         Kind::Pdf => "pdf".to_string(),
         Kind::Document => name
             .rsplit_once('.')
             .map_or_else(String::new, |(_, e)| e.to_ascii_lowercase()),
-        Kind::Email | Kind::Picture | Kind::Other => return None,
+        Kind::Email | Kind::Picture | Kind::Other => return FileText::default(),
     };
-    Some(read_document(&ext, sha, bytes).text)
+    let doc = read_document(&ext, sha, bytes);
+    let readers: &[&str] = match doc.problem {
+        Some(Problem::NeedsPandoc) => &["pandoc"],
+        Some(Problem::NeedsDocTool) => &["antiword", "catdoc", "soffice", "libreoffice"],
+        _ => &[],
+    };
+    FileText {
+        text: doc.text,
+        readers: readers.iter().map(|r| (*r).to_string()).collect(),
+    }
 }
 
 impl Vault {
@@ -209,7 +234,7 @@ impl Vault {
             .map(|(_, e)| e.to_ascii_lowercase())
             .filter(|e| !e.is_empty() && e.len() <= 8)
             .unwrap_or_else(|| "bin".to_string());
-        let mail = (kind == Kind::Email).then(|| email::read(bytes)).flatten();
+        let mut mail = (kind == Kind::Email).then(|| email::read(bytes)).flatten();
         let doc = match kind {
             Kind::Pdf | Kind::Document => read_document(&ext, &sha, bytes),
             Kind::Picture => Extracted {
@@ -219,12 +244,10 @@ impl Vault {
             Kind::Email | Kind::Other => Extracted::default(),
         };
         let scan = scan_pages(kind, &doc);
-        let stem_of_name = name.rsplit_once('.').map_or(name, |(s, _)| s);
-        let title = match (&mail, &doc.title) {
-            (Some(m), _) => m.subject.clone(),
-            (None, Some(t)) => t.clone(),
-            (None, None) => stem_of_name.trim().to_string(),
-        };
+        let (title, heading_title) = self.titles(name, mail.as_ref(), &doc);
+        if let Some(m) = &mut mail {
+            m.subject.clone_from(&heading_title);
+        }
         let mut written = Vec::new();
         let result = (|| {
             let (path, link) = self.attach(
@@ -250,7 +273,11 @@ impl Vault {
                     }
                     blossom_import::email_entry(m, &source, &links)
                 }
-                None => blossom_import::file_entry(&title, &source, doc.problem.map(Problem::note)),
+                None => blossom_import::file_entry(
+                    &heading_title,
+                    &source,
+                    doc.problem.map(Problem::note),
+                ),
             };
             Ok::<(String, String), crate::WriteError>((entry, original))
         })();
@@ -260,7 +287,7 @@ impl Vault {
                 let fields = [
                     ("%:from", mail.as_ref().map_or("", |m| &m.from).to_string()),
                     ("%:to", mail.as_ref().map_or("", |m| &m.to).to_string()),
-                    ("%:subject", title.clone()),
+                    ("%:subject", heading_title.clone()),
                     ("%:date", Timestamp::inactive_at(when).format()),
                     ("%:file", name.to_string()),
                     ("%a", original),
@@ -270,7 +297,7 @@ impl Vault {
                 .to_vec();
                 Ok(Prepared {
                     entry,
-                    title,
+                    title: heading_title,
                     kind,
                     text: mail.map_or(doc.text, |m| m.body),
                     problem: doc.problem,
@@ -285,6 +312,21 @@ impl Vault {
                 Err(OpError::Write(e))
             }
         }
+    }
+
+    /// An import's title (from the email, the document or the file's
+    /// name), and the same as plain text for its heading, not a TODO
+    /// keyword or tags (S25 R9). The file is named after the first.
+    fn titles(&self, name: &str, mail: Option<&email::Email>, doc: &Extracted) -> (String, String) {
+        let stem_of_name = name.rsplit_once('.').map_or(name, |(s, _)| s);
+        let title = match (mail, &doc.title) {
+            (Some(m), _) => m.subject.clone(),
+            (None, Some(t)) => t.clone(),
+            (None, None) => stem_of_name.trim().to_string(),
+        };
+        let keywords: Vec<&str> = self.keywords().all().collect();
+        let plain = blossom_import::plain_title(&title, &keywords);
+        (title, plain)
     }
 
     /// Removes files [`Vault::prepare_import`] stored, when the entry
@@ -309,19 +351,24 @@ fn scan_pages(kind: Kind, doc: &Extracted) -> Option<ScanPages> {
     }
 }
 
-/// A document's text: read here, or for `.doc` and `.rtf` by an outside
-/// program from a copy in a folder of its own, made fresh so nothing else
-/// can put a file in its place (S20 R2, R14).
+/// A document's text: read here, or for `.rtf` (and a `.doc` that can't
+/// be read here, S25 R7) by an outside program from a copy in a folder of
+/// its own, made fresh so nothing else can put a file in its place (S20
+/// R2, R14).
 fn read_document(ext: &str, sha: &str, bytes: &[u8]) -> Extracted {
-    if !matches!(ext, "doc" | "rtf") {
-        let (ext, bytes) = (ext.to_string(), bytes.to_vec());
-        return within(crate::convert::LIMIT, move || {
-            document::extract(&ext, &bytes)
+    if ext != "rtf" {
+        let (owned_ext, owned) = (ext.to_string(), bytes.to_vec());
+        let read = within(crate::convert::LIMIT, move || {
+            document::extract(&owned_ext, &owned)
         })
         .unwrap_or_else(|| Extracted {
             problem: Some(Problem::TooSlow),
             ..Extracted::default()
         });
+        // A `.doc` from Word 95 or older: an outside program may read it.
+        if ext != "doc" || read.problem != Some(Problem::Broken) {
+            return read;
+        }
     }
     let broken = Extracted {
         problem: Some(Problem::Broken),
@@ -453,6 +500,38 @@ beans,2\r\n--b--\r\n";
             e.text.starts_with("Seeds order\n:PROPERTIES:\n"),
             "{}",
             e.text
+        );
+        // S25 R10: a template's own drawer gets the import's properties.
+        let e = p.with_template("* %:subject\n:PROPERTIES:\n:CREATED: x\n:END:\n%?", now());
+        assert_eq!(e.text.matches(":PROPERTIES:").count(), 1, "{}", e.text);
+        assert!(
+            e.text.starts_with("* Seeds order\n:PROPERTIES:\n:FROM: "),
+            "{}",
+            e.text
+        );
+        assert!(
+            e.text
+                .contains(":IMPORTED: [2026-11-30 Mon 10:15]\n:CREATED: x\n:END:\n")
+        );
+        assert_eq!(e.cursor, e.text.len());
+    }
+
+    #[test]
+    fn a_subject_is_not_a_task() {
+        // S25 R9: Keywords::default() has TODO; the file keeps its name.
+        let (_dir, v) = vault();
+        let eml = b"Subject: TODO list for the move :home:\r\n\r\nBoxes.\r\n";
+        let p = v
+            .prepare_import("inbox.org", "attachments", "a.eml", eml, now())
+            .unwrap();
+        assert!(
+            p.entry.starts_with("* =TODO= list for the move =:home:=\n"),
+            "{}",
+            p.entry
+        );
+        assert_eq!(
+            p.written[0],
+            "attachments/inbox/todo-list-for-the-move-home.eml"
         );
     }
 

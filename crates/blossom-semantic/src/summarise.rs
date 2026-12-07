@@ -11,7 +11,7 @@ use candle_transformers::models::{quantized_lfm2, smol::quantized_smollm3};
 use tokenizers::Tokenizer;
 
 use crate::SemanticError;
-use crate::summary::{Summary, SummaryModel, parse, prompt};
+use crate::summary::{READ_CHARS, Summary, SummaryModel, parse, prompt_reading};
 
 /// At most this many tokens are written.
 const MAX_NEW: usize = 320;
@@ -204,6 +204,30 @@ impl Summariser {
         self.model
     }
 
+    /// The prompt's tokens, with the document cut so that they and the
+    /// answer fit in [`CONTEXT`] (S25 R8): 8,000 characters of English
+    /// are about 2,000 tokens, but of Chinese or Russian many more.
+    fn prompt_tokens(
+        &self,
+        title: &str,
+        text: &str,
+        tags: &[String],
+    ) -> Result<Vec<u32>, SemanticError> {
+        let room = CONTEXT as usize - MAX_NEW;
+        let mut chars = READ_CHARS;
+        loop {
+            let (system, user) = prompt_reading(title, text, tags, chars);
+            // The answer starts in the form asked for.
+            let chat = self.family.chat(&system, &user) + "Summary:";
+            let tokens = self.tokenizer.encode(chat, false).map_err(err)?;
+            let tokens = tokens.get_ids().to_vec();
+            if tokens.len() <= room || chars == 0 {
+                return Ok(tokens);
+            }
+            chars = fewer_chars(chars, tokens.len(), room);
+        }
+    }
+
     /// A summary of `text` (titled `title`), with tags chosen from `tags`
     /// first. `stop` is asked between tokens; when it says yes, the work
     /// ends with an error.
@@ -218,11 +242,7 @@ impl Summariser {
         tags: &[String],
         stop: &dyn Fn() -> bool,
     ) -> Result<Summary, SemanticError> {
-        let (system, user) = prompt(title, text, tags);
-        // The answer starts in the form asked for.
-        let chat = self.family.chat(&system, &user) + "Summary:";
-        let prompt = self.tokenizer.encode(chat, false).map_err(err)?;
-        let mut tokens: Vec<u32> = prompt.get_ids().to_vec();
+        let mut tokens = self.prompt_tokens(title, text, tags)?;
         let start = tokens.len();
         let mut sampler = LogitsProcessor::from_sampling(0, Sampling::ArgMax);
         let device = Device::Cpu;
@@ -268,9 +288,25 @@ impl Summariser {
     }
 }
 
+/// How many characters to read next, when `chars` gave `tokens` and
+/// only `room` fit: in proportion, less a tenth for the instructions'
+/// share, and always fewer than before.
+fn fewer_chars(chars: usize, tokens: usize, room: usize) -> usize {
+    let next = chars * room / tokens.max(1) * 9 / 10;
+    next.min(chars.saturating_sub(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_prompt_is_cut_to_fit() {
+        // S25 R8: 8,000 characters of Chinese may be 8,000 tokens.
+        assert_eq!(fewer_chars(8_000, 8_000, 3_776), 3_398);
+        assert!(fewer_chars(10, 11, 10) < 10);
+        assert_eq!(fewer_chars(1, 5_000, 3_776), 0);
+    }
 
     /// Whether any run of 4 words (or, without spaces, 8 characters)
     /// comes back in `text`: a sign of a model going round in circles.

@@ -513,3 +513,87 @@ fn imported_files_are_searched_by_their_text() {
     assert_eq!(titles(&index, "hosting"), ["Invoice 2026-114"]);
     assert!(cached.exists());
 }
+
+#[test]
+fn ocr_text_joins_the_files_own_and_nothing_is_read_twice() {
+    // S25 R5, R6.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("attachments/inbox")).unwrap();
+    let contract = pdf("Tenancy contract for the garden flat");
+    let sha = blossom_vault::sha256(&contract);
+    fs::write(root.join("attachments/inbox/contract.pdf"), &contract).unwrap();
+    // A file with no text: a "scan" that isn't a PDF the reader knows.
+    let scan = b"%PDF-1.4 not really".to_vec();
+    let scan_sha = blossom_vault::sha256(&scan);
+    fs::write(root.join("attachments/inbox/scan.pdf"), &scan).unwrap();
+    let note = |extra: &str| {
+        format!(
+            "* Contract\n:PROPERTIES:\n:SOURCE: [[file:attachments/inbox/contract.pdf]]\n\
+             :SHA256: {sha}\n:END:\n{extra}\n\
+             * Scan\n:PROPERTIES:\n:SOURCE: [[file:attachments/inbox/scan.pdf]]\n\
+             :SHA256: {scan_sha}\n:END:\n"
+        )
+    };
+    put(root, "inbox.org", &note(""));
+    let cache = tempfile::tempdir().unwrap();
+    let idx = cache.path().join("idx");
+    // OCR read the signature page of the contract before indexing.
+    let ocr = blossom_index::ocr_text_path(&idx, &sha);
+    fs::create_dir_all(ocr.parent().unwrap()).unwrap();
+    fs::write(&ocr, "Signed by both parties").unwrap();
+    let vault = Vault::open(root, keywords(), &[]).unwrap();
+    let mut index = NoteIndex::open(&idx, "s").unwrap();
+    index.sync(&vault).unwrap();
+    assert_eq!(titles(&index, "garden flat"), ["Contract"]);
+    assert_eq!(titles(&index, "signed"), ["Contract"]);
+    let text = idx.join("text");
+    assert!(text.join(format!("{sha}.txt")).exists());
+    assert!(text.join(format!("{scan_sha}.none")).exists());
+    // The originals aren't read again when the note changes: what's cached
+    // is used, even with the file gone.
+    fs::remove_file(root.join("attachments/inbox/contract.pdf")).unwrap();
+    fs::write(root.join("attachments/inbox/contract.pdf"), b"x").unwrap();
+    fs::write(text.join(format!("{sha}.txt")), "Cached words only").unwrap();
+    put(root, "inbox.org", &note("Edited."));
+    let vault = Vault::open(root, keywords(), &[]).unwrap();
+    index.sync(&vault).unwrap();
+    assert_eq!(titles(&index, "cached words"), ["Contract"]);
+}
+
+#[test]
+fn an_old_cache_is_sorted_out() {
+    // S25 R5: before, OCR wrote over a PDF's own text in `<sha>.txt`.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("attachments/inbox")).unwrap();
+    let a = pdf("Lease for the allotment");
+    let b = pdf("Seed catalogue spring");
+    let (sha_a, sha_b) = (blossom_vault::sha256(&a), blossom_vault::sha256(&b));
+    fs::write(root.join("attachments/inbox/a.pdf"), &a).unwrap();
+    fs::write(root.join("attachments/inbox/b.pdf"), &b).unwrap();
+    put(
+        root,
+        "inbox.org",
+        &format!(
+            "* A\n:PROPERTIES:\n:SOURCE: [[file:attachments/inbox/a.pdf]]\n:SHA256: {sha_a}\n:END:\n\
+             * B\n:PROPERTIES:\n:SOURCE: [[file:attachments/inbox/b.pdf]]\n:SHA256: {sha_b}\n:END:\n"
+        ),
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let idx = cache.path().join("idx");
+    let text = idx.join("text");
+    fs::create_dir_all(&text).unwrap();
+    // A's is OCR's (scanned page), B's is its own text.
+    fs::write(text.join(format!("{sha_a}.txt")), "Witness signature").unwrap();
+    fs::write(text.join(format!("{sha_b}.txt")), "Seed catalogue spring").unwrap();
+    let vault = Vault::open(root, keywords(), &[]).unwrap();
+    let mut index = NoteIndex::open(&idx, "s").unwrap();
+    index.sync(&vault).unwrap();
+    assert_eq!(titles(&index, "allotment"), ["A"]);
+    assert_eq!(titles(&index, "witness"), ["A"]);
+    assert_eq!(titles(&index, "catalogue"), ["B"]);
+    assert!(text.join(format!("{sha_a}.ocr.txt")).exists());
+    assert!(!text.join(format!("{sha_b}.ocr.txt")).exists());
+    assert!(!text.join(format!("{sha_b}.old")).exists());
+}

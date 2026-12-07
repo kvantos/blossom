@@ -1184,7 +1184,7 @@ impl App {
             .index_dir
             .clone()
             .or_else(|| config::index_dir(root))
-            .map(|d| d.join("text").join(format!("{}.txt", prepared.sha256)));
+            .map(|d| blossom_index::ocr_text_path(&d, &prepared.sha256));
         Some(Ok(crate::summaries::ScanJob {
             engine,
             file,
@@ -2034,7 +2034,7 @@ impl App {
                 }
             }
             Message::CaptureSave => self.save_capture(),
-            Message::CaptureCancel => self.cancel_capture(true),
+            Message::CaptureCancel => return self.cancel_capture(true),
             Message::StartRefile => return self.start_refile(),
             Message::RefileFilter(f) => {
                 if let Some(r) = &mut self.refile {
@@ -2232,6 +2232,11 @@ impl App {
     /// times; after that edits keep being written directly).
     fn on_worker_stopped(&mut self, why: &str) -> Task<Message> {
         self.worker = None;
+        // The file being prepared isn't tried again: it may be what
+        // stopped the worker.
+        if let Some(source) = self.imports.preparing.take() {
+            self.say(format!("Couldn't import {}", source.display()));
+        }
         self.flushes = 0;
         let paths: Vec<String> = self.disk.keys().cloned().collect();
         let problems: Vec<String> = paths.iter().filter_map(|p| self.write_direct(p)).collect();
@@ -2409,6 +2414,7 @@ impl App {
             | Event::Done(_)
             | Event::Restored(_)
             | Event::Prepared { .. }
+            | Event::ImportFailed(_)
             | Event::AlreadyImported { .. } => {
                 return self.on_op_event(event);
             }
@@ -2481,11 +2487,13 @@ impl App {
                 }
             }
             Event::Done(out) => {
+                let mut task = Task::none();
                 if self.awaiting == Awaiting::Capture {
                     self.awaiting = Awaiting::Nothing;
-                    // The next file waiting to be imported (S20 R8).
-                    if self.capture.take().is_some_and(|c| c.import.is_some()) {
-                        self.next_import();
+                    // The next file waiting to be imported (S20 R8), after
+                    // any capture (S25 R3).
+                    if self.capture.take().is_some() {
+                        task = self.next_import();
                     }
                 }
                 if self.awaiting == Awaiting::NewFile {
@@ -2500,17 +2508,30 @@ impl App {
                 self.log
                     .say_undo(out.message.clone(), out.changes.clone(), Instant::now());
                 self.refresh_log();
+                return task;
             }
             Event::Restored(msg) => self.done(msg),
-            Event::Prepared { file, prepared } => return self.capture_import(&file, &prepared),
+            Event::Prepared { file, prepared } => {
+                // An open capture keeps what's typed; this one waits (S25 R2).
+                self.imports.preparing = None;
+                self.imports.ready.push_back((file, prepared));
+                return self.next_import();
+            }
             Event::AlreadyImported {
                 name,
                 path,
                 heading,
             } => {
+                self.imports.preparing = None;
                 self.say(format!("{name} was imported before; here is its note"));
                 self.open_at(path, Selected::Heading(heading));
-                self.next_import();
+                return self.next_import();
+            }
+            Event::ImportFailed(e) => {
+                // A file that couldn't be imported doesn't hold up the rest.
+                self.imports.preparing = None;
+                self.say(e);
+                return self.next_import();
             }
             _ => {}
         }
@@ -3604,7 +3625,7 @@ impl App {
     /// An editor key while capturing.
     fn capture_command(&mut self, command: Command) -> Task<Message> {
         match command {
-            Command::Done => self.cancel_capture(false),
+            Command::Done => return self.cancel_capture(false),
             Command::Save => self.save_capture(),
             Command::Enter => self.enter(),
             Command::Kill(_) | Command::Yank => self.kill_or_yank(command),
@@ -3622,21 +3643,24 @@ impl App {
 
     /// Closes capture without saving. Unless `now`, an entry with typing in
     /// it asks first: the first Escape only warns.
-    fn cancel_capture(&mut self, now: bool) {
-        let Some(c) = &mut self.capture else { return };
+    fn cancel_capture(&mut self, now: bool) -> Task<Message> {
+        let Some(c) = &mut self.capture else {
+            return Task::none();
+        };
         if self.awaiting == Awaiting::Capture {
-            return;
+            return Task::none();
         }
         if !now && c.edited && !c.discard_warned {
             c.discard_warned = true;
-            return;
+            return Task::none();
         }
         // A discarded import takes its copied files with it (S20 R8).
         if let Some(written) = self.capture.take().and_then(|c| c.import) {
             self.send(Request::DiscardImport(written));
-            self.next_import();
         }
         self.awaiting = Awaiting::Nothing;
+        // Any capture closing lets the next import in (S25 R3).
+        self.next_import()
     }
 
     /// Dropped files, the Import… picker and the import queue (S20 R8).
@@ -3677,12 +3701,8 @@ impl App {
                     self.say("Open a notes folder to import into first");
                     return Task::none();
                 }
-                let idle = self.imports.queue.is_empty()
-                    && self.capture.as_ref().is_none_or(|c| c.import.is_none());
                 self.imports.queue.extend(files);
-                if idle {
-                    self.next_import();
-                }
+                return self.next_import();
             }
             _ => {}
         }
@@ -3693,17 +3713,23 @@ impl App {
     fn on_error(&mut self, e: String) {
         self.awaiting = Awaiting::Nothing;
         self.say(e);
-        // A file that couldn't be imported doesn't hold up the rest.
-        self.next_import();
     }
 
-    /// Starts the next waiting import, when capture is free.
-    fn next_import(&mut self) {
+    /// Moves the imports on, when capture is free: opens one that is
+    /// prepared, else asks the worker to prepare the next file. One file
+    /// is prepared at a time (S20 R8, S25 R2–R3).
+    fn next_import(&mut self) -> Task<Message> {
         if self.capture.is_some() {
-            return;
+            return Task::none();
+        }
+        if let Some((file, prepared)) = self.imports.ready.pop_front() {
+            return self.capture_import(&file, &prepared);
+        }
+        if self.imports.preparing.is_some() {
+            return Task::none();
         }
         let Some(source) = self.imports.queue.pop_front() else {
-            return;
+            return Task::none();
         };
         let file = match self.config.import_template() {
             Ok(Some(t)) => t.file,
@@ -3713,7 +3739,9 @@ impl App {
                 self.config.inbox()
             }
         };
+        self.imports.preparing = Some(source.clone());
         self.send(Request::PrepareImport { file, source });
+        Task::none()
     }
 
     fn save_capture(&mut self) {
@@ -4579,8 +4607,7 @@ impl App {
                 return Task::none();
             }
             if self.capture.is_some() {
-                self.cancel_capture(false);
-                return Task::none();
+                return self.cancel_capture(false);
             }
         }
         if let Some(task) = self.agenda_key(key, *modifiers) {
@@ -6089,6 +6116,11 @@ fn script_screenshot(name: String) -> Task<Message> {
 struct Imports {
     /// Picked or dropped for import, one capture at a time.
     queue: std::collections::VecDeque<PathBuf>,
+    /// Sent to the worker to prepare, and not back yet (S25 R2).
+    preparing: Option<PathBuf>,
+    /// Prepared while another capture was open, waiting their turn: the
+    /// org file each goes to and its entry (S25 R2).
+    ready: std::collections::VecDeque<(String, Arc<blossom_vault::Prepared>)>,
     /// Dropped, waiting for "Attach" or "Import".
     dropped: Vec<PathBuf>,
 }
@@ -7564,6 +7596,7 @@ mod tests {
         // No text: nothing to summarise.
         let _ = a.update(prepared(" "));
         assert!(a.capture.as_ref().is_some_and(|c| c.summary.is_none()));
+        let _ = a.update(Message::CaptureCancel);
         let _ = a.update(prepared("Invoice for hosting, EUR 1,240."));
         let pending = |a: &App| {
             let s = a.capture.as_ref().and_then(|c| c.summary.as_ref()).unwrap();
@@ -7610,6 +7643,7 @@ mod tests {
             "* Invoice 7\n:PROPERTIES:\n:SHA256: x\n:END:\nPaid."
         );
         // A failure says why; discarding stops the job.
+        let _ = a.update(Message::CaptureCancel);
         let _ = a.update(prepared("Another invoice."));
         let (id, _) = pending(&a);
         let cancel = a
@@ -7692,6 +7726,7 @@ mod tests {
         assert!(c.undo(false));
         assert!(c.entry().contains(note));
         // Nothing readable: the note stays and the line says what to do.
+        let _ = a.update(Message::CaptureCancel);
         let _ = a.update(prepared());
         let id = a.capture.as_ref().unwrap().summary.as_ref().unwrap().id;
         let _ = a.update(Message::Summarised(
@@ -7712,6 +7747,7 @@ mod tests {
         );
         // Off: no job at all.
         a.config.import.ocr = Some("off".into());
+        let _ = a.update(Message::CaptureCancel);
         let _ = a.update(prepared());
         assert!(a.capture.as_ref().is_some_and(|c| c.summary.is_none()));
     }
@@ -7883,6 +7919,85 @@ mod tests {
             path: "a.org".into(),
             heading: 0,
         }));
+    }
+
+    #[test]
+    fn imports_wait_for_an_open_capture() {
+        // S25 R2, R3: a capture being typed is never replaced, one file is
+        // prepared at a time, and any capture closing starts the next.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let _ = sent.take();
+        let asked = |sent: &crate::worker::Recorder| -> Vec<PathBuf> {
+            sent.take()
+                .into_iter()
+                .filter_map(|r| match r {
+                    Request::PrepareImport { source, .. } => Some(source),
+                    _ => None,
+                })
+                .collect()
+        };
+        let prepared = |name: &str| {
+            Message::Worker(Event::Prepared {
+                file: "inbox.org".into(),
+                prepared: Arc::new(blossom_vault::Prepared {
+                    entry: format!("* {name}\n"),
+                    title: name.into(),
+                    kind: blossom_vault::ImportKind::Email,
+                    text: String::new(),
+                    problem: None,
+                    sha256: String::new(),
+                    scan: None,
+                    written: vec![format!("attachments/inbox/{name}")],
+                    fields: Vec::new(),
+                }),
+            })
+        };
+        let entry = |a: &App| a.capture.as_ref().map(CaptureEditor::entry);
+        // An import starts; capture opens and is typed in while it's read.
+        let _ = a.update(Message::Import(vec![PathBuf::from("/in/a.pdf")]));
+        assert_eq!(asked(&sent), [PathBuf::from("/in/a.pdf")]);
+        let _ = a.update(Message::OpenCapture);
+        let _ = a.update(Message::EditorAction(Action::Edit(Edit::Insert('x'))));
+        let typed = entry(&a);
+        // A second import isn't sent while the first is being read.
+        let _ = a.update(Message::Import(vec![PathBuf::from("/in/b.pdf")]));
+        assert_eq!(asked(&sent), Vec::<PathBuf>::new());
+        // The first is ready: the typed entry stays, and a waits.
+        let _ = a.update(prepared("a"));
+        assert_eq!(entry(&a), typed);
+        assert_eq!(asked(&sent), Vec::<PathBuf>::new());
+        // Saving the typed entry opens a; closing a reads b and opens it.
+        let _ = a.update(Message::CaptureSave);
+        let out = blossom_vault::ops::Outcome {
+            changes: Vec::new(),
+            path: "inbox.org".into(),
+            heading: Some(1),
+            line: 1,
+            message: "Captured".into(),
+        };
+        let _ = a.update(Message::Worker(Event::Done(Arc::new(out))));
+        assert_eq!(entry(&a).as_deref(), Some("* a\n"));
+        let _ = a.update(Message::CaptureCancel);
+        assert_eq!(asked(&sent), [PathBuf::from("/in/b.pdf")]);
+        let _ = a.update(prepared("b"));
+        assert_eq!(entry(&a).as_deref(), Some("* b\n"));
+        let _ = a.update(Message::CaptureCancel);
+        // An import picked while a plain capture is open starts once that
+        // capture is discarded; a failed one doesn't stop the next.
+        let _ = a.update(Message::OpenCapture);
+        let _ = a.update(Message::Import(vec![
+            PathBuf::from("/in/c.pdf"),
+            PathBuf::from("/in/d.pdf"),
+        ]));
+        assert_eq!(asked(&sent), Vec::<PathBuf>::new());
+        let _ = a.update(Message::CaptureCancel);
+        assert_eq!(asked(&sent), [PathBuf::from("/in/c.pdf")]);
+        let _ = a.update(Message::Worker(Event::ImportFailed(
+            "Couldn't import c.pdf".into(),
+        )));
+        assert_eq!(asked(&sent), [PathBuf::from("/in/d.pdf")]);
     }
 
     #[test]

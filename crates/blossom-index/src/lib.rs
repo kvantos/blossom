@@ -15,6 +15,7 @@ pub mod query;
 mod record;
 mod store;
 
+pub use attachments::ocr_text_path;
 pub use matcher::{AgendaDay, AgendaItem, AgendaReason, MatchContext, agenda};
 pub use query::Query;
 pub use record::{Note, NoteRecord, intro_record, records};

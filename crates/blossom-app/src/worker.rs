@@ -311,6 +311,8 @@ pub enum Event {
         /// The entry and the files stored for it.
         prepared: Arc<blossom_vault::Prepared>,
     },
+    /// A file couldn't be imported: why (S25 R2).
+    ImportFailed(String),
     /// `name` was imported before, by heading `heading` of `path` (S20 R4).
     AlreadyImported {
         /// The file picked.
@@ -816,7 +818,7 @@ fn prepare_import(o: &Open, file: String, source: &std::path::Path, emit: &mut d
     };
     let bytes = match bytes {
         Ok(b) => b,
-        Err(e) => return emit(Event::Error(format!("Couldn't import {name}: {e}"))),
+        Err(e) => return emit(Event::ImportFailed(format!("Couldn't import {name}: {e}"))),
     };
     let folder = o.settings.attachments.as_str();
     let now = chrono::Local::now().naive_local();
@@ -832,7 +834,7 @@ fn prepare_import(o: &Open, file: String, source: &std::path::Path, emit: &mut d
                 heading,
             });
         }
-        Err(e) => emit(Event::Error(format!("Couldn't import {name}: {e}"))),
+        Err(e) => emit(Event::ImportFailed(format!("Couldn't import {name}: {e}"))),
     }
 }
 

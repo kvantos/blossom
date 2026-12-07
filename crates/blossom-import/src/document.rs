@@ -1,6 +1,7 @@
 //! The text and title of a document (S20 R2, R3, R12): PDF through
-//! `lopdf`, DOCX and ODT by reading their XML. Only the words matter, not
-//! the layout. `.doc` and `.rtf` need an outside program, which
+//! `lopdf`, DOCX and ODT by reading their XML, Word 97–2003 `.doc` in
+//! [`crate::doc`] (S25 R7). Only the words matter, not the layout. `.rtf`,
+//! and a `.doc` that can't be read here, need an outside program, which
 //! `blossom-vault` runs; [`tidy`] cleans what it gives.
 
 use std::io::Read as _;
@@ -28,9 +29,12 @@ pub enum Problem {
     Picture,
     /// Longer than [`MAX_PAGES`]: only the first pages were read.
     TooLong,
-    /// A `.doc` file, and none of antiword, catdoc or `LibreOffice` is
-    /// installed.
+    /// A `.doc` file Blossom can't read itself (Word 95 or older), and
+    /// none of antiword, catdoc or `LibreOffice` is installed (S25 R7).
     NeedsDocTool,
+    /// A `.doc` file that neither Blossom nor the installed programs
+    /// could read (S25 R7).
+    DocUnreadable,
     /// An `.rtf` file, and pandoc isn't installed.
     NeedsPandoc,
     /// Reading it took longer than the time limit (S20 R16).
@@ -38,23 +42,56 @@ pub enum Problem {
 }
 
 impl Problem {
-    /// The line the note shows about it (S20 R14, R16).
+    /// The line the note shows about it (S20 R14, R16). When Blossom can't
+    /// read a file, it says how to get one it can (S25 R7).
     #[must_use]
     pub fn note(self) -> &'static str {
         match self {
             Problem::Broken => "No summary: the file couldn't be read.",
-            Problem::Locked => "No summary: the file is locked with a password.",
+            Problem::Locked => {
+                "No summary: the file is locked with a password. Open it, save a copy \
+                 without the password, and import that instead."
+            }
             Problem::Scanned => "No summary: the pages are scanned pictures with no text.",
             Problem::Picture => "No summary: it is a picture with no text.",
             Problem::TooLong => "Only the first 500 pages were read.",
-            Problem::NeedsDocTool => {
-                "No summary: install antiword, catdoc or LibreOffice to read .doc files."
+            Problem::NeedsDocTool => NEEDS_DOC_TOOL,
+            Problem::DocUnreadable => {
+                "No summary: Blossom couldn't read this .doc file. If it opens in Word or \
+                 LibreOffice, save it as .docx there and import that instead."
             }
-            Problem::NeedsPandoc => "No summary: install pandoc to read .rtf files.",
+            Problem::NeedsPandoc => NEEDS_PANDOC,
             Problem::TooSlow => "No summary: the file took too long to read.",
         }
     }
 }
+
+/// The note for a `.doc` Blossom can't read, on this system (S25 R7).
+const NEEDS_DOC_TOOL: &str = if cfg!(target_os = "macos") {
+    "No summary: Blossom couldn't read this .doc file; it may be from Word 95 or older. \
+     Open it in Word, Pages or LibreOffice, save it as .docx, and import that instead. \
+     Or install antiword (brew install antiword) and search finds its words too."
+} else if cfg!(windows) {
+    "No summary: Blossom couldn't read this .doc file; it may be from Word 95 or older. \
+     Open it in Word or LibreOffice, save it as .docx, and import that instead. \
+     Or install LibreOffice and search finds its words too."
+} else {
+    "No summary: Blossom couldn't read this .doc file; it may be from Word 95 or older. \
+     Open it in LibreOffice or Word, save it as .docx, and import that instead. \
+     Or install antiword from your package manager and search finds its words too."
+};
+
+/// The note for an `.rtf` without pandoc, on this system (S20 R14, S25 R7).
+const NEEDS_PANDOC: &str = if cfg!(target_os = "macos") {
+    "No summary: install pandoc (brew install pandoc) to read .rtf files. \
+     Or open it in TextEdit, Word or LibreOffice, save it as .docx, and import that instead."
+} else if cfg!(windows) {
+    "No summary: install pandoc (pandoc.org) to read .rtf files. \
+     Or open it in Word or LibreOffice, save it as .docx, and import that instead."
+} else {
+    "No summary: install pandoc from your package manager to read .rtf files. \
+     Or open it in LibreOffice or Word, save it as .docx, and import that instead."
+};
 
 /// What a document holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,14 +117,15 @@ impl Extracted {
     }
 }
 
-/// The text of a document whose name ends in `ext` (lower case). `.doc`
-/// and `.rtf` give nothing here: they need an outside program. A broken
-/// file is [`Problem::Broken`], never a panic.
+/// The text of a document whose name ends in `ext` (lower case). `.rtf`
+/// gives nothing here: it needs an outside program. A broken file is
+/// [`Problem::Broken`], never a panic.
 #[must_use]
 pub fn extract(ext: &str, bytes: &[u8]) -> Extracted {
     let read = || match ext {
         "docx" => docx(bytes),
         "odt" => odt(bytes),
+        "doc" => crate::doc::read(bytes),
         "pdf" => pdf(bytes),
         _ if bytes.starts_with(b"%PDF-") => pdf(bytes),
         _ => Extracted::default(),
@@ -492,7 +530,8 @@ mod tests {
             extract("pdf", b"%PDF-1.4 junk").problem,
             Some(Problem::Broken)
         );
-        assert_eq!(extract("doc", b"\xd0\xcf"), Extracted::default());
+        assert_eq!(extract("doc", b"\xd0\xcf").problem, Some(Problem::Broken));
+        assert_eq!(extract("rtf", b"{\\rtf1}"), Extracted::default());
         assert_eq!(good_title("Microsoft Word - plan.docx"), None);
         assert_eq!(good_title("untitled"), None);
         assert_eq!(good_title("scan0001.pdf"), None);

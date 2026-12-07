@@ -26,7 +26,7 @@ use crate::record::{Note, NoteRecord, intro_record, records};
 
 /// Bump when the schema or the record format changes; an index with another
 /// version (or other settings) is deleted and rebuilt.
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 const META_FILE: &str = "blossom-index.meta";
 const GRAMS: &str = "grams3";
 const WRITER_MEMORY: usize = 50_000_000;
@@ -137,6 +137,7 @@ impl NoteIndex {
             clear_dir(dir)?;
         }
         fs::create_dir_all(dir)?;
+        crate::attachments::upgrade(dir);
         let (schema, fields) = schema();
         let mmap = tantivy::directory::MmapDirectory::open(dir)?;
         let index = Index::open_or_create(mmap, schema)?;

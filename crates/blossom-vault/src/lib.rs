@@ -32,7 +32,7 @@ pub use blossom_import::document::Problem as ImportProblem;
 pub use blossom_import::{SUMMARY_MARK, with_summary, without_scan_note, without_summary_mark};
 pub use conflict::conflict_base;
 pub use ignore::IgnorePatterns;
-pub use import::{Found, Prepared, ScanPages, file_text, sha256};
+pub use import::{FileText, Found, Prepared, ScanPages, file_text, sha256};
 pub use watch::VaultWatcher;
 
 /// Ignore files read from the vault root, in this order.

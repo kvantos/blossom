@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+cfb.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 fax.workspace = true
 image.workspace = true

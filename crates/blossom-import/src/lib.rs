@@ -2,6 +2,7 @@
 //! `blossom-core`, this crate does no file I/O: it takes bytes and gives
 //! text; `blossom-vault` stores the original and files the entry.
 
+pub mod doc;
 pub mod document;
 pub mod email;
 pub mod html;
@@ -160,8 +161,9 @@ pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
         return entry.to_string();
     };
     lines[h] = with_tags(&lines[h], tags);
+    let summary = &never_a_heading(summary.trim());
     if entry.contains(SUMMARY_MARK) {
-        let mut out = lines.join("\n").replacen(SUMMARY_MARK, summary.trim(), 1);
+        let mut out = lines.join("\n").replacen(SUMMARY_MARK, summary, 1);
         out.push('\n');
         return out;
     }
@@ -171,10 +173,9 @@ pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
     {
         at += end + 1;
     }
-    let summary = summary.trim();
     if !summary.is_empty() {
         let more = lines[at..].iter().any(|l| !l.trim().is_empty());
-        let mut add = vec![summary.to_string()];
+        let mut add = vec![summary.clone()];
         if more {
             add.push(String::new());
         }
@@ -183,6 +184,58 @@ pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
     let mut out = lines.join("\n");
     out.push('\n');
     out
+}
+
+/// `text` with a space before each line that would start a heading (a
+/// model's `* point` bullets), as an email's body gets (S25 R4).
+fn never_a_heading(text: &str) -> String {
+    text.split('\n')
+        .map(|l| {
+            if html::makes_heading(l) {
+                format!(" {l}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `title` as a heading's title that Org reads as plain text (S25 R9): on
+/// one line, and a first word that is one of `keywords` (or `COMMENT`), a
+/// priority cookie (`[#A]`) or trailing tags (`:urgent:`) put in `=…=`,
+/// so an email called "TODO list" isn't a task.
+#[must_use]
+pub fn plain_title(title: &str, keywords: &[&str]) -> String {
+    let title = title.replace(['\n', '\r'], " ");
+    let mut words: Vec<String> = title.split_whitespace().map(String::from).collect();
+    let quote = |w: &mut String| *w = format!("={w}=");
+    let is_cookie = |w: &str| w.len() == 4 && w.starts_with("[#") && w.ends_with(']');
+    let mut at = 0;
+    if words
+        .first()
+        .is_some_and(|w| w == "COMMENT" || keywords.contains(&w.as_str()))
+    {
+        quote(&mut words[0]);
+        at = 1;
+    }
+    if words.get(at).is_some_and(|w| is_cookie(w)) {
+        quote(&mut words[at]);
+    }
+    let n = words.len();
+    if n > at
+        && let Some(last) = words.last_mut()
+        && last.len() > 2
+        && last.starts_with(':')
+        && last.ends_with(':')
+        && !last.contains("::")
+        && last[1..last.len() - 1]
+            .split(':')
+            .all(|t| t.chars().all(|c| c.is_alphanumeric() || "_@#%".contains(c)))
+    {
+        quote(last);
+    }
+    words.join(" ")
 }
 
 /// `entry` without [`SUMMARY_MARK`]s, when it is saved before its summary
@@ -246,8 +299,8 @@ fn with_tags(line: &str, tags: &[String]) -> String {
 
 /// `* title` with a property drawer: `props`, then the source's.
 fn heading(title: &str, props: &[(&str, String)], source: &Source) -> String {
-    let title = title.replace(['\n', '\r'], " ");
-    let mut out = format!("* {}\n:PROPERTIES:\n", title.trim());
+    let title = plain_title(title, &[]);
+    let mut out = format!("* {title}\n:PROPERTIES:\n");
     let all = props.iter().map(|(k, v)| (*k, v.clone())).chain([
         ("SOURCE", format!("[[file:{}]]", source.link)),
         ("SHA256", source.sha256.clone()),
@@ -322,6 +375,43 @@ mod tests {
         );
         // No heading: nothing to do.
         assert_eq!(with_summary("just text\n", "S.", &tags), "just text\n");
+    }
+
+    #[test]
+    fn a_summary_never_starts_a_heading() {
+        // S25 R4: a model's bullets, under the drawer or at the mark.
+        let entry = "* Invoice\n:PROPERTIES:\n:END:\nBody.\n";
+        assert_eq!(
+            with_summary(entry, "* Invoice from ACME * Due 30 Nov", &[]),
+            "* Invoice\n:PROPERTIES:\n:END:\n * Invoice from ACME * Due 30 Nov\n\nBody.\n"
+        );
+        let marked = "* Seeds\n%(summary)\n";
+        assert_eq!(with_summary(marked, "** a\nb", &[]), "* Seeds\n ** a\nb\n");
+    }
+
+    #[test]
+    fn a_title_is_plain_text() {
+        // S25 R9.
+        let kw = ["TODO", "DONE"];
+        assert_eq!(
+            plain_title("TODO list for the move", &kw),
+            "=TODO= list for the move"
+        );
+        assert_eq!(plain_title("TODO [#A] now", &kw), "=TODO= =[#A]= now");
+        assert_eq!(plain_title("[#B] call", &kw), "=[#B]= call");
+        assert_eq!(plain_title("Status :urgent:", &kw), "Status =:urgent:=");
+        assert_eq!(
+            plain_title("COMMENT on the plan", &kw),
+            "=COMMENT= on the plan"
+        );
+        assert_eq!(
+            plain_title("Todo list\nand  more", &kw),
+            "Todo list and more"
+        );
+        assert_eq!(plain_title("Re: plan", &kw), "Re: plan");
+        assert_eq!(plain_title(":x: y", &kw), ":x: y");
+        assert_eq!(plain_title("TODO", &kw), "=TODO=");
+        assert_eq!(plain_title("", &kw), "");
     }
 
     #[test]

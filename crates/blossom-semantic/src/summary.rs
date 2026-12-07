@@ -247,6 +247,12 @@ const OFFERED_TAGS: usize = 60;
 /// follow better.
 #[must_use]
 pub fn prompt(title: &str, text: &str, tags: &[String]) -> (String, String) {
+    prompt_reading(title, text, tags, READ_CHARS)
+}
+
+/// [`prompt`], reading at most `chars` characters of `text`.
+#[must_use]
+pub fn prompt_reading(title: &str, text: &str, tags: &[String], chars: usize) -> (String, String) {
     let system = "You summarise documents for a personal notes app. You answer briefly \
                   and only in the form asked for."
         .to_string();
@@ -256,7 +262,7 @@ pub fn prompt(title: &str, text: &str, tags: &[String]) -> (String, String) {
         user.push_str(title.trim());
         user.push_str("\n\n");
     }
-    user.push_str(head(text, READ_CHARS));
+    user.push_str(head(text, chars));
     user.push_str(
         "\n</document>\n\nWrite a summary of the document above in 2 to 4 sentences of \
          your own words, in the language of the document: what it is, who it is from or \

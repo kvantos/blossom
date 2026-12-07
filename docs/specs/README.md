@@ -41,6 +41,7 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S22](22-agenda-look-and-scrolling.md) | Agenda: today, working hours, current week, scrolling | Done | inbox 2026-11-30 |
 | [S23](23-code-blocks.md) | Code blocks with syntax colours | Done | inbox 2026-11-30 |
 | [S24](24-fixes-2026-11-30.md) | Fixes: tag crash, AppImage icon, same folders on macOS, search, settings, top bar | Done | inbox 2026-11-30 |
+| [S25](25-review-fixes-v0.4.0.md) | Fixes from the review of v0.4.0…main; `.doc` read without outside programs | Done | review 2026-12-06 |
 
 ## Suggested order for the drafts
 2026-11-30: S24 R1–R2 (crash) and S22 R1 (wrong date) first, as bugs; then the rest of S24 and S22 (small, visible); S21; S23; S20 last, in stages (email, then documents with summaries, then OCR), since it is the biggest and needs new dependencies.

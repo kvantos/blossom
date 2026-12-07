@@ -208,9 +208,10 @@ fn ccitt(bytes: &[u8], width: u32, height: u32, parms: &Dictionary) -> Option<Pi
         .and_then(Object::as_bool)
         .unwrap_or(false);
     let rows = u16::try_from(height).ok()?;
-    let mut grey = Vec::with_capacity(usize::try_from(u64::from(width) * u64::from(height)).ok()?);
+    let size = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
+    let mut grey = Vec::with_capacity(size);
     let mut line = |changes: &[u16]| {
-        if grey.len() < grey.capacity() {
+        if grey.len() < size {
             grey.extend(
                 fax::decoder::pels(changes, columns)
                     .take(width as usize)
@@ -232,7 +233,8 @@ fn ccitt(bytes: &[u8], width: u32, height: u32, parms: &Dictionary) -> Option<Pi
             *g = 255 - *g;
         }
     }
-    let size = grey.capacity();
+    // Exactly `width × height`: a last line may run over, and the capacity
+    // may be larger than asked for (S25, found by fuzzing).
     grey.resize(size, 255);
     Some(Picture {
         width,
@@ -400,6 +402,22 @@ mod tests {
         let p = Scan::open(&pdf_with_image(Stream::new(dict, vec![0b1100_0000])))
             .and_then(|s| s.page(1));
         assert_eq!(p.map(|p| p.grey), Some(vec![255; 16]));
+    }
+
+    #[test]
+    fn a_ccitt_page_is_its_size() {
+        // Found by fuzzing: lines narrower than the picture ran past its end.
+        let pdf = include_bytes!("../tests/fixtures/ccitt-overrun.pdf");
+        let doc = crate::document::extract("pdf", pdf);
+        let s = Scan::open(pdf).unwrap();
+        for n in doc.pages_without_text.iter().take(3) {
+            if let Some(p) = s.page(*n) {
+                assert_eq!(
+                    p.grey.len() as u64,
+                    u64::from(p.width) * u64::from(p.height)
+                );
+            }
+        }
     }
 
     #[test]

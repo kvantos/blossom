@@ -445,7 +445,7 @@ fn import(
         let mut text = p.text.trim().to_string();
         let mut entry = entry;
         if let (Some(engine), Some(pages)) = (&reader, &p.scan) {
-            let cache = s.index_dir.join("text").join(format!("{}.txt", p.sha256));
+            let cache = blossom_index::ocr_text_path(&s.index_dir, &p.sha256);
             match summary::read_scan(engine, pages, &bytes, &cache) {
                 Ok(t) if !t.is_empty() => {
                     entry = blossom_vault::without_scan_note(&entry);
