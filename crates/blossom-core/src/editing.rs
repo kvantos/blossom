@@ -93,6 +93,116 @@ pub fn list_item(line: &str) -> Option<ListItem> {
     })
 }
 
+/// The column `line`'s text starts in; a tab goes to the next multiple of
+/// eight, as in Org.
+fn column(line: &str) -> usize {
+    line.chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .fold(0, |n, c| if c == '\t' { (n / 8 + 1) * 8 } else { n + 1 })
+}
+
+/// Whether `line` is a heading: moving it would make it plain text.
+fn is_heading(line: &str) -> bool {
+    let rest = line.trim_start_matches('*');
+    rest.len() < line.len() && rest.starts_with(' ')
+}
+
+/// Whether line `at` is inside a `#+begin_…` block, where `- ` is text.
+fn in_block(lines: &[String], at: usize) -> bool {
+    let starts = |l: &String, with: &str| {
+        l.trim_start()
+            .get(..with.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(with))
+    };
+    lines[..at]
+        .iter()
+        .rev()
+        .find(|l| starts(l, "#+begin_") || starts(l, "#+end_"))
+        .is_some_and(|l| starts(l, "#+begin_"))
+}
+
+/// How far indenting moves text that isn't a list, in columns.
+const STEP: usize = 2;
+
+/// The last line that belongs to the list item on line `at`: what is
+/// nested in it, up to the next line that isn't further in.
+#[must_use]
+pub fn item_end(lines: &[String], at: usize) -> usize {
+    let Some(line) = lines.get(at) else {
+        return at;
+    };
+    if list_item(line).is_none() || in_block(lines, at) {
+        return at;
+    }
+    let col = column(line);
+    let mut end = at;
+    for (i, l) in lines.iter().enumerate().skip(at + 1) {
+        if l.trim().is_empty() {
+            continue;
+        }
+        if is_heading(l) || column(l) <= col {
+            break;
+        }
+        end = i;
+    }
+    end
+}
+
+/// `lines[range]` moved one level in (`deeper`) or out (S26 R3, R4). All
+/// move as far as the first of them: a list item goes under the text of
+/// the item above it, or out to the item it is nested in; other text moves
+/// two columns. Headings and empty lines stay as they are, and nothing
+/// becomes a heading.
+#[must_use]
+pub fn indent_lines(lines: &[String], range: Range<usize>, deeper: bool) -> Vec<String> {
+    let range = range.start.min(lines.len())..range.end.min(lines.len());
+    let moved = &lines[range.clone()];
+    let Some(first) = moved
+        .iter()
+        .position(|l| !l.trim().is_empty() && !is_heading(l))
+        .map(|i| i + range.start)
+    else {
+        return moved.to_vec();
+    };
+    let col = column(&lines[first]);
+    let item = list_item(&lines[first]).filter(|_| !in_block(lines, first));
+    // The list items above, nearest first, up to the end of the list.
+    let above = |within: usize| {
+        lines[..first]
+            .iter()
+            .rev()
+            .take_while(|l| !is_heading(l))
+            .filter_map(|l| list_item(l).map(|i| (column(l), i)))
+            .find(|(c, _)| *c <= within)
+    };
+    let to = match (&item, deeper) {
+        (Some(_), true) => {
+            above(col).map_or(col + STEP, |(c, i)| (c + i.bullet.len() + 1).max(col))
+        }
+        (Some(_), false) if col > 0 => above(col - 1).map_or(col.saturating_sub(STEP), |(c, _)| c),
+        (None, true) => col + STEP,
+        (_, false) => col.saturating_sub(STEP),
+    };
+    moved
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() || is_heading(l) {
+                return l.clone();
+            }
+            let text = l.trim_start_matches([' ', '\t']);
+            let at = (column(l) + to).saturating_sub(col);
+            if at == 0 && is_heading(text) {
+                // A `*` in the first column would be a heading.
+                return match text.strip_prefix("* ") {
+                    Some(rest) => format!("- {rest}"),
+                    None => format!(" {text}"),
+                };
+            }
+            format!("{}{text}", " ".repeat(at))
+        })
+        .collect()
+}
+
 /// What Enter on a list item line should do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListContinue {
@@ -242,6 +352,52 @@ fn floor(s: &str, mut i: usize) -> usize {
 mod tests {
     use super::*;
     use crate::Keywords;
+
+    fn moved(text: &str, range: Range<usize>, deeper: bool) -> String {
+        let lines: Vec<String> = text.lines().map(String::from).collect();
+        indent_lines(&lines, range, deeper).join("\n")
+    }
+
+    #[test]
+    fn list_items_move_a_level() {
+        // S26 R4: under the text of the item above, whatever its bullet.
+        assert_eq!(moved("1. one\n- a\n- b", 1..3, true), "   - a\n   - b");
+        assert_eq!(moved("- one\n- a", 1..2, true), "  - a");
+        assert_eq!(moved("10. ten\n- a", 1..2, true), "    - a");
+        // A first child can't go deeper than its parent's text.
+        assert_eq!(moved("- one\n  - a", 1..2, true), "  - a");
+        // Out again, to the item it is nested in.
+        let nested = "1. one\n   - a\n     - b";
+        assert_eq!(moved(nested, 2..3, false), "   - b");
+        assert_eq!(moved(nested, 1..3, false), "- a\n  - b");
+        assert_eq!(moved("- one", 0..1, false), "- one");
+    }
+
+    #[test]
+    fn other_lines_move_two_columns_and_headings_stay() {
+        assert_eq!(moved("a\n\n  b", 0..3, true), "  a\n\n    b");
+        assert_eq!(moved("\ta", 0..1, false), "      a");
+        assert_eq!(moved("** Head\ntext", 0..2, true), "** Head\n  text");
+        // Nothing becomes a heading.
+        assert_eq!(moved("  * a", 0..1, false), "- a");
+        assert_eq!(moved("  ** a", 0..1, false), " ** a");
+        // In a code block a dash is text.
+        assert_eq!(
+            moved("#+begin_src yaml\n- a\n- b\n#+end_src", 2..3, true),
+            "  - b"
+        );
+    }
+
+    #[test]
+    fn an_item_takes_what_is_nested_in_it() {
+        let lines: Vec<String> = ["- a", "  more", "", "  - b", "- c"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(item_end(&lines, 0), 3);
+        assert_eq!(item_end(&lines, 3), 3);
+        assert_eq!(item_end(&lines, 4), 4);
+        assert_eq!(item_end(&lines, 1), 1);
+    }
 
     #[test]
     fn ranges_for_section_editing() {

@@ -16,6 +16,13 @@ pub enum Target {
     Heading(usize),
     /// A file, by vault-relative path.
     File(String),
+    /// The note's text (S27 R3).
+    Text,
+    /// A picture or a link to an attached file, by its path as written
+    /// (S31 R5).
+    Attachment(String),
+    /// The formats a heading can be exported to (S32 R1).
+    Export(usize),
 }
 
 /// What a heading's menu does (R1).
@@ -23,10 +30,14 @@ pub enum Target {
 pub enum HeadingAction {
     /// Open the section editor on it.
     Edit,
+    /// Add a heading inside it (S28 R1).
+    AddInside,
     /// The "Move to…" picker.
     Move,
     /// Mark done, or not done when it is.
     ToggleDone,
+    /// Save it as Markdown or PDF (S32 R1).
+    Export,
     /// Archive it.
     Archive,
     /// Delete it with everything under it (Undo brings it back).
@@ -57,6 +68,9 @@ pub struct ContextMenu {
     pub pick: Option<usize>,
     /// The pointer is over it, so a press there isn't "outside".
     pub hovered: bool,
+    /// The press that opened it is still to be reported by the window,
+    /// and must not close it.
+    pub fresh: bool,
 }
 
 /// One line of a menu.

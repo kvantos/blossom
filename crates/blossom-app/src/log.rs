@@ -103,6 +103,8 @@ pub struct Log {
     /// The undoable operation: the `pushed` number of its entry, and the
     /// changes that undo it.
     undo: Option<(u64, Vec<Change>)>,
+    /// A file the newest message is about, for Show in folder (S32 R6).
+    made: Option<(u64, std::path::PathBuf)>,
     /// The line was cleared (a new folder opened); older entries stay in
     /// the log but not on the line.
     cleared: u64,
@@ -128,6 +130,7 @@ impl Default for Log {
             entries: VecDeque::new(),
             pushed: 0,
             undo: None,
+            made: None,
             cleared: 0,
             open: false,
             height: HEIGHT,
@@ -186,6 +189,19 @@ impl Log {
         }
     }
 
+    /// The newest message says where `file` went: the line offers its
+    /// folder (S32 R6).
+    pub fn offer_folder(&mut self, file: std::path::PathBuf) {
+        self.made = Some((self.pushed, file));
+    }
+
+    /// The file whose folder the line offers.
+    #[must_use]
+    pub fn made(&self) -> Option<&std::path::Path> {
+        let (n, file) = self.made.as_ref()?;
+        (*n == self.pushed).then_some(file)
+    }
+
     /// Whether the line offers Undo.
     #[must_use]
     pub fn can_undo(&self) -> bool {
@@ -197,10 +213,12 @@ impl Log {
     pub fn clear_line(&mut self) {
         self.cleared = self.pushed;
         self.undo = None;
+        self.made = None;
     }
 
     /// The entry the line shows at `now`: the newest, until it fades. An
-    /// undoable one stays until a newer message comes (R3).
+    /// undoable one, or one with a file to show, stays until a newer message
+    /// comes (R3).
     #[must_use]
     pub fn line(&self, now: Instant) -> Option<&Entry> {
         if self.pushed == self.cleared {
@@ -208,7 +226,7 @@ impl Log {
         }
         let last = self.entries.back()?;
         let fade = match last.kind {
-            _ if self.can_undo() => return Some(last),
+            _ if self.can_undo() || self.made().is_some() => return Some(last),
             Kind::Error | Kind::Warning => FADE_PROBLEM,
             Kind::Info | Kind::Done => FADE,
         };
@@ -219,7 +237,7 @@ impl Log {
     /// clock running).
     #[must_use]
     pub fn fading(&self, now: Instant) -> bool {
-        self.line(now).is_some() && !self.can_undo()
+        self.line(now).is_some() && !self.can_undo() && self.made().is_none()
     }
 
     /// The newest message's text, whether or not it is on the line.

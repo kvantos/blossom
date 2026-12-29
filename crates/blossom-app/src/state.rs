@@ -21,6 +21,10 @@ pub struct State {
     pub timeline_closed: bool,
     /// The agenda's three-month strip was closed.
     pub months_closed: bool,
+    /// The height of the week's ongoing bars, when their border was dragged
+    /// (S29 R3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agenda_bars: Option<u16>,
     /// Notes folder → the files the agenda shows, when not all of them.
     pub agenda_files: BTreeMap<String, Vec<String>>,
     /// Notes folder → the sidebar's order, when not by name (S18 R1).
@@ -30,6 +34,9 @@ pub struct State {
     /// File (full path) → its heading list's order, when not file order
     /// (S21 R1).
     pub heading_sort: BTreeMap<String, crate::headings::Sort>,
+    /// File (full path) → how much larger than the default its text is, in
+    /// pixels (S30 R1, R2).
+    pub text_size: BTreeMap<String, i32>,
     /// The language of the last code block made with the toolbar (S23 R2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code_language: Option<String>,
@@ -137,6 +144,25 @@ impl State {
             self.file_sort.remove(&key);
         } else {
             self.file_sort.insert(key, sort);
+        }
+    }
+
+    /// How much larger than the default `file`'s text is (S30 R1).
+    pub fn text_size(&self, file: &Path) -> i32 {
+        self.text_size
+            .get(&file.to_string_lossy().into_owned())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Remembers `file`'s text size, `larger` than the default (0 forgets
+    /// it).
+    pub fn set_text_size(&mut self, file: &Path, larger: i32) {
+        let key = file.to_string_lossy().into_owned();
+        if larger == 0 {
+            self.text_size.remove(&key);
+        } else {
+            self.text_size.insert(key, larger);
         }
     }
 

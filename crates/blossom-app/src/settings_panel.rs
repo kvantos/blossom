@@ -37,6 +37,8 @@ pub enum Section {
     Search,
     /// How imported files get their summaries (S20).
     Import,
+    /// What checks spelling, grammar and style (S33).
+    Writing,
 }
 
 impl Section {
@@ -54,6 +56,7 @@ impl Section {
                     "read_size",
                     "editor_font",
                     "editor_size",
+                    "cjk_size",
                     "top_bar_labels",
                 ],
             )),
@@ -83,18 +86,20 @@ impl Section {
                     "languages",
                 ],
             )),
+            Section::Writing => Some(("writing", &["program", "server", "token"])),
             Section::Notes => None,
         }
     }
 
     /// Every section, in the order the panel lists them.
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Appearance,
         Section::Editor,
         Section::Agenda,
         Section::Notes,
         Section::Search,
         Section::Import,
+        Section::Writing,
     ];
 
     pub fn label(self) -> &'static str {
@@ -105,6 +110,7 @@ impl Section {
             Section::Notes => "Notes folder",
             Section::Search => "Search by meaning",
             Section::Import => "Import",
+            Section::Writing => "Writing",
         }
     }
 }
@@ -285,10 +291,76 @@ pub enum ImportSetting {
     /// The summary model's download ended: its name, or why not.
     #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // no downloads
     Downloaded(Result<String, String>),
+    /// Install the summary model from a folder (S26 R2).
+    Install,
+    /// The folder to install it from was chosen.
+    InstallFrom(Option<std::path::PathBuf>),
+    /// Installing it finished: its name, or why not.
+    #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // nothing to install
+    Installed(Result<String, String>),
     /// Open a web page (a model's licence).
     OpenLink(&'static str),
     /// How scans are read (S20 R13).
     Ocr(blossom_semantic::ocr::OcrChoice),
+}
+
+/// What the Writing section does (S33 R6).
+#[derive(Clone, Debug)]
+pub enum WritingSetting {
+    /// The program's field.
+    Program(String),
+    /// Choose the program with the system's picker.
+    Pick,
+    /// The program chosen.
+    Picked(Option<std::path::PathBuf>),
+    /// The server's address field.
+    Server(String),
+    /// The server's token field.
+    Token(blossom_vault::config::Secret),
+    /// Write the fields.
+    Apply,
+    /// What is ready: each line, and whether it is good.
+    Ready(Vec<(bool, String)>),
+}
+
+/// The Writing section's fields as typed.
+#[derive(Clone, Default)]
+pub struct WritingFields {
+    /// The program.
+    pub program: String,
+    /// The server's address.
+    pub server: String,
+    /// The server's token.
+    pub token: String,
+    /// What is ready; `None` while that is looked up.
+    pub ready: Option<Vec<(bool, String)>>,
+}
+
+impl WritingFields {
+    /// As saved in `[writing]`.
+    #[must_use]
+    pub fn new(c: &blossom_vault::config::WritingConfig) -> WritingFields {
+        WritingFields {
+            program: c.program.clone().unwrap_or_default(),
+            server: c.server.clone().unwrap_or_default(),
+            token: c.token.clone().unwrap_or_default().0,
+            ready: None,
+        }
+    }
+
+    fn typed(&self) -> [&str; 3] {
+        [&self.program, &self.server, &self.token].map(|s| s.trim())
+    }
+}
+
+impl std::fmt::Debug for WritingFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Without the token (S33 R9).
+        f.debug_struct("WritingFields")
+            .field("program", &self.program)
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the Settings panel does.
@@ -314,6 +386,8 @@ pub enum Setting {
     EditorFont(Choice),
     /// The editor's size.
     EditorSize(u32),
+    /// How large Chinese characters are, in percent (S30 R3).
+    CjkSize(u32),
     /// Where the top bar's labels go.
     Labels(Labels),
     /// Emacs keys in the editor on or off.
@@ -363,6 +437,8 @@ pub enum Setting {
     Reset(Section),
     /// The Import section (S20).
     Import(ImportSetting),
+    /// The Writing section (S33).
+    Writing(WritingSetting),
     /// Forget the earlier searches (S24 R7).
     ClearSearches,
     /// Add or take away the `AppImage`'s applications-menu entry (S24 R3).
@@ -411,10 +487,14 @@ pub struct Panel {
     pub passage_prefix: String,
     /// A model is being installed from a folder.
     pub installing: bool,
+    /// A summary model is being installed from a folder (S26 R2).
+    pub installing_summary: bool,
     /// The summary server address being typed.
     pub summary_server: String,
     /// The summary server's model being typed.
     pub summary_server_model: String,
+    /// The Writing section's fields (S33 R6).
+    pub writing: WritingFields,
     /// The time zone picker: every zone, filtered as you type.
     pub zones: combo_box::State<String>,
     /// Tesseract's languages when it is installed (S20 R13), looked up
@@ -483,6 +563,8 @@ pub struct View<'a> {
     pub search: SearchState<'a>,
     /// The Import section.
     pub import: ImportState<'a>,
+    /// `[writing]` as saved.
+    pub writing: WritingFields,
 }
 
 fn send(s: Setting) -> Message {
@@ -512,6 +594,7 @@ pub fn view(v: View<'_>) -> Element<'_, Message> {
         Section::Notes => notes(v.folder, v.config_path),
         Section::Search => search_section(v.panel, &v.search),
         Section::Import => import_section(v.panel, &v.import),
+        Section::Writing => writing_section(&v.panel.writing, &v.writing),
     };
     container(
         column![
@@ -671,6 +754,7 @@ fn appearance<'a>(
             s.editor_size,
             Setting::EditorSize
         ),
+        cjk_size(s.cjk_size),
         heading("Top bar"),
         Column::from_iter(labels).spacing(8),
     ]
@@ -688,6 +772,31 @@ fn appearance<'a>(
                 .size(18),
         )
         .into()
+}
+
+/// How large Chinese characters are (S30 R3).
+fn cjk_size<'a>(percent: u32) -> Element<'a, Message> {
+    use crate::cjk::Percent;
+    column![
+        row![
+            text("Chinese, Japanese and Korean characters")
+                .size(13)
+                .width(Fill),
+            pick_list(Percent::ALL, Some(Percent(percent)), |p| {
+                send(Setting::CjkSize(p.0))
+            })
+            .text_size(13)
+            .padding([3, 8])
+            .width(80),
+        ]
+        .spacing(8)
+        .align_y(iced::Center),
+        text("Larger than the letters beside them, in notes and in the editor.")
+            .size(12)
+            .style(dim),
+    ]
+    .spacing(4)
+    .into()
 }
 
 /// The Emacs keys switch, and what the keys do.
@@ -952,12 +1061,96 @@ fn import_section<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message>
     }
     match s.summary {
         Some(SummaryChoice::Server) => parts.push(summary_server_fields(p, s.saved_server)),
-        Some(SummaryChoice::Builtin(m)) => parts.push(summary_model_state(m, s)),
+        Some(SummaryChoice::Builtin(m)) => {
+            parts.push(summary_model_state(m, p.installing_summary, s));
+        }
         Some(SummaryChoice::Off) | None => {}
     }
     parts.push(heading("Reading scans"));
     parts.push(ocr_choices(p, s));
     Column::with_children(parts).spacing(10).into()
+}
+
+/// Where `OfflineGloss` is, and what is ready (S33 R6, R7).
+fn writing_section<'a>(p: &'a WritingFields, saved: &WritingFields) -> Element<'a, Message> {
+    let send = |m| Message::Setting(Setting::Writing(m));
+    let field = |label, placeholder, value: &'a str, hidden, on: fn(String) -> WritingSetting| {
+        row![
+            text(label).size(13).width(70),
+            text_input(placeholder, value)
+                .on_input(move |s| send(on(s)))
+                .on_submit(send(WritingSetting::Apply))
+                .secure(hidden)
+                .size(13)
+                .padding([4, 8]),
+        ]
+        .spacing(8)
+        .align_y(iced::Center)
+    };
+    let changed = p.typed() != saved.typed();
+    let mut parts = column![
+        text(
+            "Check, in the editor, finds spelling and style mistakes. OfflineGloss does the \
+             checking: a separate program that works offline. Install it, its dictionaries and \
+             a language model yourself; Blossom uses what is there."
+        )
+        .size(13),
+        heading("Program on this computer"),
+        field(
+            "Program",
+            "offlinegloss, when it is installed",
+            &p.program,
+            false,
+            WritingSetting::Program
+        )
+        .push(
+            button(text("Choose…").size(13))
+                .on_press(send(WritingSetting::Pick))
+                .padding([4, 10])
+                .style(style::outline)
+        ),
+        heading("Or its server, used instead when an address is given"),
+        field(
+            "Address",
+            "http://192.168.1.5:7737",
+            &p.server,
+            false,
+            WritingSetting::Server
+        ),
+        field("Token", "", &p.token, true, |s| {
+            WritingSetting::Token(blossom_vault::config::Secret(s))
+        }),
+        row![
+            text("The text checked goes only to this program or server.")
+                .size(12)
+                .style(dim)
+                .width(Fill),
+            button(text("Apply").size(13))
+                .on_press_maybe(changed.then(|| send(WritingSetting::Apply)))
+                .padding([4, 12])
+                .style(button::primary),
+        ]
+        .spacing(8)
+        .align_y(iced::Center),
+        heading("What is ready"),
+    ]
+    .spacing(10);
+    match &p.ready {
+        None => parts = parts.push(text("Looking…").size(13).style(dim)),
+        Some(lines) => {
+            for (good, line) in lines {
+                let mark = if *good { "✓" } else { "–" };
+                parts = parts.push(
+                    row![
+                        text(mark).size(13).width(14),
+                        text(line).size(13).width(Fill)
+                    ]
+                    .spacing(4),
+                );
+            }
+        }
+    }
+    parts.into()
 }
 
 /// The OCR engines, and which one Automatic uses (S20 R13).
@@ -1038,6 +1231,7 @@ fn ocr_choices<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message> {
 /// Whether the summary model is there, with its download and progress.
 fn summary_model_state<'a>(
     m: blossom_semantic::SummaryModel,
+    installing: bool,
     s: &ImportState<'a>,
 ) -> Element<'a, Message> {
     let note = |t: String| -> Element<'a, Message> { text(t).size(13).style(dim).into() };
@@ -1072,10 +1266,34 @@ fn summary_model_state<'a>(
              summary, or now:"
                 .to_string()
         ),
-        button(text(format!("Download now ({} MB)", m.download_mb())).size(13))
-            .on_press(send_import(ImportSetting::Download))
+        row![
+            button(text(format!("Download now ({} MB)", m.download_mb())).size(13))
+                .on_press_maybe((!installing).then(|| send_import(ImportSetting::Download)))
+                .padding([4, 12])
+                .style(button::primary),
+            button(
+                text(if installing {
+                    "Installing…"
+                } else {
+                    "Install from folder…"
+                })
+                .size(13)
+            )
+            .on_press_maybe((!installing).then(|| send_import(ImportSetting::Install)))
             .padding([4, 12])
-            .style(button::primary),
+            .style(crate::style::outline),
+        ]
+        .spacing(8),
+        text(format!(
+            "Without internet here, or from a backup: put {} in one folder and choose it with \
+             “Install from folder…”. Blossom checks each file. They come from {}.",
+            m.files().map(|f| f.file.name).join(" and "),
+            m.files()
+                .map(|f| format!("huggingface.co/{} (revision {})", f.repo, &f.revision[..7]))
+                .join(" and "),
+        ))
+        .size(12)
+        .style(dim),
     ]
     .spacing(8)
     .into()

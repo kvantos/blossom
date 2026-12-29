@@ -1,5 +1,6 @@
 //! Dragging a heading from the outline onto a file in the sidebar moves it
-//! there (spec S13 R6–R9); onto another heading, under that one (R10). iced has no drag and drop between widgets, so
+//! there (spec S13 R6–R9); onto another heading, inside that one (R10) or
+//! before or after it (S28 R3). iced has no drag and drop between widgets, so
 //! the app tracks it: rows report the pointer entering and leaving them,
 //! a window-wide listener reports presses, releases and (only while a drag
 //! may start) moves. A press on a heading arms a drag; it starts once the
@@ -25,6 +26,43 @@ pub enum Pointer {
     RightPressed,
     /// The pointer moved (sent only while a drag is armed).
     Moved(Point),
+}
+
+/// Which part of a heading's row the pointer is over, so where a dragged
+/// heading would go (S28 R3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Part {
+    /// The top quarter: before it.
+    Before,
+    /// The middle: inside it.
+    #[default]
+    Inside,
+    /// The bottom quarter: after it and everything in it.
+    After,
+}
+
+impl Part {
+    /// The part at `y` of a row `height` high.
+    #[must_use]
+    pub fn at(y: f32, height: f32) -> Part {
+        if y < height * 0.25 {
+            Part::Before
+        } else if y > height * 0.75 {
+            Part::After
+        } else {
+            Part::Inside
+        }
+    }
+
+    /// The word for it: "→ after Plants".
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Part::Before => "before",
+            Part::Inside => "under",
+            Part::After => "after",
+        }
+    }
 }
 
 /// A heading being dragged.
@@ -69,10 +107,10 @@ impl Drag {
     }
 
     /// The heading of the same file a release over heading `hovered` moves
-    /// this one under: none unless dragging, and never the heading itself
+    /// this one to: none unless dragging, and never the heading itself
     /// or one in its `own_subtree` (its descendants, R10).
     #[must_use]
-    pub fn under(&self, hovered: Option<usize>, own_subtree: &Range<usize>) -> Option<usize> {
+    pub fn onto(&self, hovered: Option<usize>, own_subtree: &Range<usize>) -> Option<usize> {
         hovered.filter(|&i| self.active && i != self.heading.index && !own_subtree.contains(&i))
     }
 }
@@ -114,15 +152,31 @@ mod tests {
     }
 
     #[test]
-    fn drops_under_another_heading_only() {
+    fn rows_have_three_parts() {
+        // S28 R3.
+        let parts = [2.0, 10.0, 20.0, 30.0, 38.0].map(|y| Part::at(y, 40.0));
+        assert_eq!(
+            parts,
+            [
+                Part::Before,
+                Part::Inside,
+                Part::Inside,
+                Part::Inside,
+                Part::After
+            ]
+        );
+    }
+
+    #[test]
+    fn drops_onto_another_heading_only() {
         let mut d = Drag::armed(heading());
-        assert_eq!(d.under(Some(3), &(1..3)), None, "a click isn't a drag");
+        assert_eq!(d.onto(Some(3), &(1..3)), None, "a click isn't a drag");
         d.moved(Point::new(0.0, 0.0));
         d.moved(Point::new(0.0, 8.0));
-        assert_eq!(d.under(Some(3), &(1..3)), Some(3));
-        assert_eq!(d.under(Some(0), &(1..3)), None, "itself");
-        assert_eq!(d.under(Some(2), &(1..3)), None, "under itself");
-        assert_eq!(d.under(None, &(1..3)), None);
+        assert_eq!(d.onto(Some(3), &(1..3)), Some(3));
+        assert_eq!(d.onto(Some(0), &(1..3)), None, "itself");
+        assert_eq!(d.onto(Some(2), &(1..3)), None, "under itself");
+        assert_eq!(d.onto(None, &(1..3)), None);
     }
 
     #[test]

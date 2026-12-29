@@ -22,14 +22,24 @@ pub const GRID: &str = "agenda-week-grid";
 pub const HOUR: f32 = 40.0;
 
 /// The shortest an hour gets. Hours shrink toward this so the whole day
-/// fits; below it the grid scrolls (S06 R8), so this is also the height the
-/// scroll to the working hours counts with.
-pub const MIN_HOUR: f32 = 22.0;
+/// fits and the ongoing items get their rows (S29 R2); below it the grid
+/// scrolls (S06 R8), so this is also the height the scroll to the working
+/// hours counts with. An hour's label and a one-line title still fit.
+pub const MIN_HOUR: f32 = 18.0;
+
+/// The room below the last hour.
+const BELOW: f32 = 10.0;
+
+/// The least height the whole day needs.
+#[must_use]
+pub fn least() -> f32 {
+    24.0 * MIN_HOUR + BELOW
+}
 
 /// The height of an hour when the grid gets `height` pixels.
 #[must_use]
 pub fn hour_for(height: f32) -> f32 {
-    (height / 24.0).clamp(MIN_HOUR, HOUR)
+    ((height - BELOW) / 24.0).clamp(MIN_HOUR, HOUR)
 }
 
 /// The width of each hour-label column.
@@ -152,9 +162,19 @@ fn layout(v: &View<'_>) -> (Vec<NaiveDate>, NaiveDate, Vec<Option<chrono_tz::Tz>
     (days, refday, zones, gutter)
 }
 
-/// The week's day headers, its ongoing items as bars across their days
-/// (S22 R6; scrolling past `band_height`) and its untimed items.
-pub fn head<'a>(cal: &'a Calendar, v: &View<'a>, band_height: f32) -> Element<'a, Message> {
+/// What is pinned above the hours.
+pub struct Head<'a> {
+    /// The week's day headers.
+    pub days: Element<'a, Message>,
+    /// Its ongoing items as bars across their days (S22 R6), and how many
+    /// rows they take.
+    pub bars: (Element<'a, Message>, usize),
+    /// Its untimed items.
+    pub untimed: Element<'a, Message>,
+}
+
+/// The week's pinned parts.
+pub fn head<'a>(cal: &'a Calendar, v: &View<'a>) -> Head<'a> {
     let (days, refday, zones, gutter) = layout(v);
     let header = Row::from_iter(
         zones
@@ -172,15 +192,18 @@ pub fn head<'a>(cal: &'a Calendar, v: &View<'a>, band_height: f32) -> Element<'a
             .align_x(iced::Right),
         Row::from_iter(days.iter().map(|d| untimed(cal, *d, v))),
     ];
-    let mut parts: Vec<Element<'a, Message>> = vec![header.into()];
-    if let Some(band) = super::timeline::week_band(cal, v, gutter, band_height) {
-        parts.push(band);
+    let inset = |e: Element<'a, Message>| -> Element<'a, Message> {
+        container(e)
+            .padding(iced::Padding::default().left(8).right(14))
+            .into()
+    };
+    let (bars, rows) = super::timeline::week_band(cal, v, gutter)
+        .unwrap_or_else(|| (space().width(0).height(0).into(), 0));
+    Head {
+        days: inset(header.into()),
+        bars: (inset(bars), rows),
+        untimed: inset(all_day.into()),
     }
-    parts.push(all_day.into());
-    Column::with_children(parts)
-        .spacing(4)
-        .padding(iced::Padding::default().left(8).right(14))
-        .into()
 }
 
 /// The 24-hour grid, `hour` pixels an hour, in its own scroll box that
@@ -194,7 +217,7 @@ pub fn grid<'a>(cal: &'a Calendar, v: &View<'a>, hour: f32) -> Element<'a, Messa
             .chain(days.iter().map(|d| day_column(cal, *d, v, hour))),
     );
     container(scrollable(grid).id(grid_id()).height(Fill))
-        .padding(iced::Padding::default().left(8).right(14).bottom(10))
+        .padding(iced::Padding::default().left(8).right(14).bottom(BELOW))
         .into()
 }
 
@@ -419,7 +442,7 @@ fn day_column<'a>(
         let mut cols: Vec<Element<'a, Message>> = Vec::new();
         cols.extend(portion(lane));
         cols.push(
-            container(block(item, d, v, end - start))
+            container(block(item, d, v, (end - start) * hour))
                 .width(Length::FillPortion(1))
                 .padding([1, 2])
                 .into(),
@@ -451,8 +474,9 @@ fn day_column<'a>(
     stack(layers).width(Fill).height(hour * 24.0).into()
 }
 
-/// A timed item in the grid.
-fn block<'a>(i: &'a Item, d: NaiveDate, v: &View<'a>, hours: f32) -> Element<'a, Message> {
+/// A timed item in the grid, `height` high: its times go below its title
+/// where there is room for both.
+fn block<'a>(i: &'a Item, d: NaiveDate, v: &View<'a>, height: f32) -> Element<'a, Message> {
     let slot = v.slot(&i.note.record.path);
     let mut title = Row::new().spacing(3).align_y(iced::Center);
     if let Some(b) = check_box(i) {
@@ -464,7 +488,7 @@ fn block<'a>(i: &'a Item, d: NaiveDate, v: &View<'a>, hours: f32) -> Element<'a,
             .font(bold()),
     );
     let mut body = column![title];
-    if hours >= 0.9 {
+    if height >= 34.0 {
         let mut time = i
             .time()
             .map_or_else(String::new, |t| t.format("%H:%M").to_string());

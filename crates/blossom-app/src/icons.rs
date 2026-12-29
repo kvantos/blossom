@@ -56,7 +56,29 @@ icon!(
     CHECKBOX,
     r##"<rect x="3.5" y="4" width="7" height="7" rx="1.2"/><path d="M5.3 7.6l1.4 1.4 2.4-3"/><rect x="3.5" y="14" width="7" height="7" rx="1.2"/><path d="M14 7.5h6.5M14 17.5h6.5"/>"##
 );
+icon!(
+    INDENT,
+    r##"<path d="M4 5h16M11 10h9M11 14h9M4 19h16"/><path d="M4 9l3 3-3 3"/>"##
+);
+icon!(
+    OUTDENT,
+    r##"<path d="M4 5h16M11 10h9M11 14h9M4 19h16"/><path d="M7 9l-3 3 3 3"/>"##
+);
 icon!(CODE, r##"<path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5"/>"##);
+
+// Pictures (S31) and export (S32).
+icon!(
+    PICTURE,
+    r##"<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20.5 15.5l-4.5-4.5L6.5 19.5"/>"##
+);
+icon!(
+    CHECK,
+    r##"<path d="M3.5 15l3.8-10h.8l3.8 10M5 11.5h5.4"/><path d="M12 17.5l3 3 6-7"/>"##
+);
+icon!(
+    EXPORT,
+    r##"<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M4.5 14v4a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/>"##
+);
 
 // Folding in the outline and the sidebar (S04 R9).
 icon!(CHEVRON_RIGHT, r##"<path d="M9 6l6 6-6 6"/>"##);
@@ -137,7 +159,7 @@ mod tests {
     fn icons_build() {
         for h in [
             &SELECT, &PEN, &LINE, &ARROW, &RECT, &ELLIPSE, &DIAMOND, &TEXT, &LINK, &LIST,
-            &CHECKBOX, &CODE,
+            &CHECKBOX, &CODE, &INDENT, &OUTDENT, &PICTURE, &EXPORT, &CHECK,
         ] {
             let _ = LazyLock::force(h);
         }

@@ -8,12 +8,14 @@
 mod agenda;
 mod app;
 mod capture_editor;
+mod cjk;
 mod code;
 mod crash;
 mod desktop;
 mod diagram;
 mod drag;
 mod draw;
+mod edited;
 mod editor;
 mod excalidraw;
 mod file;
@@ -30,19 +32,25 @@ mod meta;
 mod newfile;
 mod outline;
 mod panels;
+mod pdf;
 mod quit;
 mod read;
 mod script;
 mod search;
+mod select;
 mod settings;
 mod settings_panel;
 mod shot;
+#[cfg(test)]
+mod snap;
 mod state;
 mod style;
 mod summaries;
 mod topbar;
 mod tree;
+mod watch;
 mod worker;
+mod writing;
 
 use std::path::PathBuf;
 

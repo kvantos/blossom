@@ -448,13 +448,13 @@ pub fn lanes(spans: &[(u16, u16)]) -> Vec<Vec<usize>> {
 
 /// Week view's ongoing items: bars across their days, packed into rows,
 /// over the week's day columns; `gutter` wide on the left like the grid,
-/// scrolling past `max_height` (S22 R6).
+/// scrolling when they get less height than they need (S22 R6, S29 R1).
+/// With how many rows there are.
 pub fn week_band<'a>(
     cal: &'a Calendar,
     v: &View<'a>,
     gutter: f32,
-    max_height: f32,
-) -> Option<Element<'a, Message>> {
+) -> Option<(Element<'a, Message>, usize)> {
     let (from, to) = v.place.shown(v.prefs);
     let n = days(from, to);
     let visible = super::visible_spans(cal, v.place, v.prefs, v.today);
@@ -469,7 +469,9 @@ pub fn week_band<'a>(
         .iter()
         .map(|&(lead, len, tail)| (lead, (len + tail).max(1)))
         .collect();
-    let rows = lanes(&extents).into_iter().map(|lane| {
+    let lanes = lanes(&extents);
+    let count = lanes.len();
+    let rows = lanes.into_iter().map(|lane| {
         let mut cells: Vec<Element<'a, Message>> = Vec::new();
         let mut at = 0u16;
         for k in lane {
@@ -501,10 +503,8 @@ pub fn week_band<'a>(
         }
         Row::from_vec(cells).width(Fill).height(24).into()
     });
-    let bars = container(scrollable(Column::from_iter(rows).spacing(3).width(Fill)))
-        .width(Fill)
-        .max_height(max_height);
-    Some(
+    let bars = container(scrollable(Column::from_iter(rows).spacing(3).width(Fill))).width(Fill);
+    Some((
         row![
             container(text("Ongoing").size(11).style(dim))
                 .width(gutter)
@@ -513,7 +513,8 @@ pub fn week_band<'a>(
             bars,
         ]
         .into(),
-    )
+        count,
+    ))
 }
 
 fn track<'a>(s: &'a Span, v: &View<'a>, from: NaiveDate, to: NaiveDate) -> Element<'a, Message> {

@@ -89,7 +89,7 @@ pub fn named(name: Option<&str>, default: Font) -> Font {
 }
 
 /// iced wants `'static` family names; each distinct name is leaked once.
-fn intern(name: &str) -> &'static str {
+pub fn intern(name: &str) -> &'static str {
     static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let mut names = NAMES
         .get_or_init(Mutex::default)

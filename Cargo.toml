@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -45,6 +45,8 @@ zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2
 directories = "6"
 fontdb = "0.23"
 iced = { version = "0.14", features = ["advanced", "canvas", "highlighter", "image", "svg"] }
+# Writes PDF files (S32).
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 notify = "9"
 proptest = "1"

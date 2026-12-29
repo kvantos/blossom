@@ -17,6 +17,8 @@
       <li>Capture into the open file; move headings by dragging, with undo</li>
       <li>Inline images and diagrams stored as Excalidraw files</li>
       <li>Import emails and documents as notes, with a summary, and find them by their text</li>
+      <li>Export a note as PDF or Markdown</li>
+      <li>Check spelling, grammar and style with OfflineGloss, a separate program</li>
     </ul>
     <p>It comes with blsm, a command-line tool for search, agenda and capture.</p>
   </description>
@@ -32,6 +34,20 @@
     <binary>blsm</binary>
   </provides>
   <releases>
+    <release version="0.6.0" date="2026-12-29">
+      <description>
+        <p>Export a heading as PDF or Markdown. Insert pictures with a button,
+        read the text and dates in them, and copy or open them from a
+        right-click menu. Select text while reading and copy it with its
+        formatting. Check spelling, grammar and style with OfflineGloss, a
+        separate program. Add subheadings, reorder headings by dragging, and
+        sort them by when you last edited them. The text size can differ per
+        file, and Chinese characters can be made larger. Tab indents lines and
+        lists, the space between the agenda's timeline and calendar can be
+        dragged, a summary model can be installed from a folder, and a note's
+        buttons stay in place while it scrolls.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-07">
       <description>
         <p>Import emails, PDFs, Word, OpenDocument, RTF and pictures as notes,

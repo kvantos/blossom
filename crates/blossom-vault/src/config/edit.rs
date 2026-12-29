@@ -15,8 +15,6 @@ use std::path::Path;
 
 use toml_edit::{Document, Item, Table};
 
-use super::Config;
-
 /// The file made on first launch: every option, commented out at its
 /// default, each with a line saying what it does.
 pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm`.
@@ -81,6 +79,10 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 
 # The editor's size in pixels, 10 to 28.
 # editor_size = 14
+
+# Chinese, Japanese and Korean characters in percent of the letters beside them,
+# 100 to 200, in notes and in the editor.
+# cjk_size = 100
 
 # Names in the top bar: below the icons, beside them, or none (icons only, a hint on hover).
 # top_bar_labels = "below"
@@ -153,6 +155,17 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 
 # Tesseract's languages. Default: every language installed for it.
 # languages = ["eng", "rus"]
+
+[writing]
+# Check in the editor: spelling, grammar and style, by OfflineGloss, a separate
+# program. Default: offlinegloss, when it is installed.
+# program = "~/bin/offlinegloss"
+
+# Or its server, used instead of the program when this is set.
+# server = "http://192.168.1.5:7737"
+
+# The server's access token (`offlinegloss server token` shows it there).
+# token = "..."
 "#;
 
 /// A value to write.
@@ -278,7 +291,7 @@ pub fn apply(path: &Path, changes: &[Change]) -> Result<(), String> {
     if text == old && fs::symlink_metadata(path).is_ok() {
         return Ok(());
     }
-    toml::from_str::<Config>(&text).map_err(|e| fail(&e))?;
+    super::parse(&text).map_err(|e| fail(&e))?;
     write_atomic(path, &text)
 }
 
@@ -305,7 +318,8 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 /// When `text` isn't valid TOML, or the key sits somewhere a line edit can't
 /// reach (an inline table, or a dotted key outside its table).
 pub fn change_text(text: &str, change: &Change) -> Result<String, String> {
-    let doc = Document::parse(text).map_err(|e| e.to_string())?;
+    let doc = Document::parse(text)
+        .map_err(|e| super::problem(e.message(), e.to_string(), e.span(), text))?;
     let table = match change.table {
         Some(name) => doc.as_table().get(name),
         None => Some(doc.as_item()),
@@ -515,6 +529,7 @@ fn insert_at_end(text: &str, range: Range<usize>, line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Config;
     use super::*;
 
     fn change(text: &str, c: &Change) -> String {

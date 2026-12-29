@@ -13,7 +13,9 @@ use blossom_core::capture::{self, Context};
 use blossom_vault::config::Template;
 use chrono::NaiveDateTime;
 use iced::widget::text_editor::{Content, Cursor, Position};
-use iced::widget::{Column, button, pick_list, row, space, text, text_editor, text_input};
+use iced::widget::{
+    Column, button, combo_box, pick_list, row, space, text, text_editor, text_input,
+};
 use iced::{Element, Fill, Font, Theme};
 
 use crate::app::{Message, dim, with_hint};
@@ -107,6 +109,16 @@ pub struct Waiting {
     pub scan: Option<crate::summaries::ScanJob>,
 }
 
+/// A heading the entry can go under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place(pub String);
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// The entry being captured.
 pub struct CaptureEditor {
     /// Index into the templates.
@@ -116,6 +128,10 @@ pub struct CaptureEditor {
     pub file: String,
     /// The file open when capture started, if any.
     open_file: Option<String>,
+    /// The first-level headings of `file`, to search (S28 R2).
+    pub places: combo_box::State<Place>,
+    /// The heading chosen among them; none: where the template says.
+    pub under: Option<Place>,
     /// The template's prompts.
     pub prompts: Vec<String>,
     /// One answer per prompt.
@@ -157,6 +173,8 @@ impl CaptureEditor {
             template,
             file: String::new(),
             open_file: open_file.map(String::from),
+            places: combo_box::State::default(),
+            under: None,
             prompts: Vec::new(),
             answers: Vec::new(),
             content: Content::new(),
@@ -173,6 +191,27 @@ impl CaptureEditor {
         };
         c.choose(templates, template);
         c
+    }
+
+    /// Offers the first-level headings of the file the entry goes to
+    /// (S28 R2); a heading chosen in another file is dropped.
+    pub fn offer(&mut self, all: &[crate::worker::RefileTarget]) {
+        let mut places: Vec<Place> = Vec::new();
+        for t in all.iter().filter(|t| t.path == self.file && t.level == 1) {
+            // Two with one name can't be told apart: the first is meant.
+            if let Some(h) = &t.heading
+                && !h.title.is_empty()
+                && !places.iter().any(|p| p.0 == h.title)
+            {
+                places.push(Place(h.title.clone()));
+            }
+        }
+        if self.under.as_ref().is_some_and(|u| !places.contains(u)) {
+            self.under = None;
+        }
+        if self.places.options() != places {
+            self.places = combo_box::State::new(places);
+        }
     }
 
     /// Switches to template `index`, keeping answers to prompts it shares.
@@ -371,7 +410,10 @@ fn header<'a>(
     let current = templates.get(c.template).map(template_label);
     let target = templates
         .get(c.template)
-        .map_or_else(String::new, |t| format!("· {}", t.target.describe()));
+        .map_or_else(String::new, |t| t.target.describe());
+    // The label already says "under".
+    let target = target.strip_prefix("under ").unwrap_or(&target);
+    let target = format!("{target}, or a heading");
     let mut choices: Vec<String> = files.to_vec();
     if !choices.contains(&c.file) {
         choices.insert(0, c.file.clone());
@@ -413,7 +455,16 @@ fn header<'a>(
                 .padding([3, 8]),
             "The file the entry goes into",
         ),
-        text(target).size(13).style(dim),
+        text("under").size(13).style(dim),
+        with_hint(
+            combo_box(&c.places, &target, c.under.as_ref(), Message::CaptureUnder)
+                .on_input(Message::CaptureUnderText)
+                .size(13.0)
+                .padding([3, 8])
+                .width(240),
+            "A heading of that file to put the entry in: type to search. \
+             Empty: where the template says",
+        ),
         space::horizontal().width(Fill),
         with_hint(
             pick_list(labels, current, Message::CaptureTemplate)
@@ -440,16 +491,31 @@ fn header<'a>(
     .into()
 }
 
+/// How the text being written looks.
+pub struct Look<'a> {
+    /// The appearance choices.
+    pub settings: &'a Settings,
+    /// The size for the file it goes to (S30 R2).
+    pub size: u32,
+    /// The font for larger Chinese characters (S30 R3).
+    pub cjk: Option<&'static str>,
+}
+
 /// Capture, in the main area.
 pub fn view<'a>(
     c: &'a CaptureEditor,
     templates: &'a [Template],
     files: &[String],
     keywords: &Keywords,
-    settings: &Settings,
+    look: &Look<'_>,
     panel: Option<Element<'a, Message>>,
     toolbar: Element<'a, Message>,
 ) -> Element<'a, Message> {
+    let Look {
+        settings,
+        size,
+        cjk,
+    } = *look;
     let font = fonts::named(settings.editor_font.as_deref(), Font::MONOSPACE);
     let mut parts: Vec<Element<'a, Message>> = vec![header(c, templates, files)];
     if let Some(s) = &c.summary {
@@ -494,11 +560,14 @@ pub fn view<'a>(
                 editor::Settings {
                     keywords: keywords.clone(),
                     family: font.family,
+                    cjk,
+                    findings: Vec::new(),
                 },
                 editor::format,
             )
             .font(font)
-            .size(settings.editor_size)
+            .size(size)
+            .line_height(editor::line_height(&c.content, settings.cjk_size))
             .padding(12)
             .height(Fill)
             .style(style::editor)

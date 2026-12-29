@@ -502,6 +502,47 @@ impl Vault {
         })
     }
 
+    /// Moves heading `h`'s subtree next to heading `to` of the same file, at
+    /// its level: before it, or `after` it and everything in it (S28 R3).
+    ///
+    /// # Errors
+    ///
+    /// [`OpError::Moved`], [`OpError::Nothing`] when it is there already, or
+    /// an edit or write error.
+    pub fn reorder(
+        &self,
+        h: &HeadingRef,
+        to: &HeadingRef,
+        after: bool,
+    ) -> Result<Outcome, OpError> {
+        let mut l = self.load_heading(h)?;
+        if l.doc.heading(to.index).is_none_or(|x| x.title != to.title) {
+            return Err(OpError::Moved);
+        }
+        let at = if after {
+            InsertAt::After(to.index)
+        } else {
+            InsertAt::Before(to.index)
+        };
+        let index = l.doc.move_to(h.index, at)?;
+        if l.before.as_deref() == Some(l.doc.text()) {
+            return Err(OpError::Nothing("It is there already".into()));
+        }
+        let line = line_of(l.doc.text(), l.doc.headings()[index].spans.line.start);
+        let changes = self.commit(vec![l])?;
+        Ok(Outcome {
+            changes,
+            path: h.path.clone(),
+            heading: Some(index),
+            line,
+            message: format!(
+                "Moved {} {}",
+                if after { "after" } else { "before" },
+                to.title
+            ),
+        })
+    }
+
     /// Archives heading `h`'s subtree to its archive location (see
     /// [`blossom_core::archive`]), `fallback` being the configured default,
     /// stamped with Emacs's `ARCHIVE_*` properties.

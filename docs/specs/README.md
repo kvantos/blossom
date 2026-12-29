@@ -42,8 +42,18 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S23](23-code-blocks.md) | Code blocks with syntax colours | Done | inbox 2026-11-30 |
 | [S24](24-fixes-2026-11-30.md) | Fixes: tag crash, AppImage icon, same folders on macOS, search, settings, top bar | Done | inbox 2026-11-30 |
 | [S25](25-review-fixes-v0.4.0.md) | Fixes from the review of v0.4.0…main; `.doc` read without outside programs | Done | review 2026-12-06 |
+| [S26](26-small-fixes-2026-12-29.md) | Small fixes: fixed note header, summary model from a folder, indenting | Done | inbox 2026-12-29 |
+| [S27](27-select-and-copy.md) | Select and copy text in note view | Done | inbox 2026-12-29 |
+| [S28](28-headings-inside-reorder-recent.md) | Headings: add inside, reorder by dragging, recently edited | Done | inbox 2026-12-29 |
+| [S29](29-agenda-space.md) | Agenda week: space for the ongoing items and the calendar | Done | inbox 2026-12-29 |
+| [S30](30-text-size-per-notebook.md) | Text size per notebook, larger Chinese characters | Done | inbox 2026-12-29 |
+| [S31](31-pictures-in-notes.md) | Pictures in notes: insert, read text, share | Done | inbox 2026-12-29 |
+| [S32](32-export.md) | Export a heading as Markdown or PDF | Done | inbox 2026-12-29 |
+| [S33](33-writing-check.md) | Spelling, grammar and style, through OfflineGloss | Done | inbox 2026-12-29 |
 
 ## Suggested order for the drafts
+2026-12-29: S26 to S33 in number order, for 0.6.0. S27, S30 and S33 start with a try-out.
+
 2026-11-30: S24 R1–R2 (crash) and S22 R1 (wrong date) first, as bugs; then the rest of S24 and S22 (small, visible); S21; S23; S20 last, in stages (email, then documents with summaries, then OCR), since it is the biggest and needs new dependencies.
 
 Earlier: S13 first (a new item going to the wrong file is a bug; done), then S12 (the other specs report through it), S14, S15, S16, and S17 alongside them (its scripted walkthroughs also test the others).

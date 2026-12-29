@@ -40,6 +40,9 @@ pub struct Settings {
     pub editor_font: Option<String>,
     /// The editor's size in pixels.
     pub editor_size: u32,
+    /// Chinese, Japanese and Korean characters, in percent of the letters
+    /// beside them (S30 R3).
+    pub cjk_size: u32,
     /// Where the top bar's labels go.
     pub top_bar_labels: Labels,
     /// Emacs keys in the editor (`[editor] emacs_keys`).
@@ -58,6 +61,7 @@ impl Default for Settings {
             read_size: 15,
             editor_font: None,
             editor_size: 14,
+            cjk_size: 100,
             top_bar_labels: Labels::default(),
             emacs_keys: true,
             agenda: AgendaPrefs::default(),
@@ -157,6 +161,12 @@ impl Settings {
         };
         let read_size = size("read_size", config.read_size, d.read_size);
         let editor_size = size("editor_size", config.editor_size, d.editor_size);
+        let cjk_size = config.cjk_size.map_or(d.cjk_size, |n| n.clamp(100, 200));
+        if config.cjk_size.is_some_and(|n| n != cjk_size) {
+            problems.push(format!(
+                "appearance.cjk_size is outside 100–200; using {cjk_size}"
+            ));
+        }
         (
             Settings {
                 colours,
@@ -165,6 +175,7 @@ impl Settings {
                 read_size,
                 editor_font: font(&config.editor_font),
                 editor_size,
+                cjk_size,
                 top_bar_labels,
                 emacs_keys: d.emacs_keys,
                 agenda: d.agenda,
@@ -199,6 +210,9 @@ impl Settings {
         }
         if self.editor_size != old.editor_size {
             out.push(Change::set(TABLE, "editor_size", self.editor_size));
+        }
+        if self.cjk_size != old.cjk_size {
+            out.push(Change::set(TABLE, "cjk_size", self.cjk_size));
         }
         if self.emacs_keys != old.emacs_keys {
             out.push(Change::set(Some("editor"), "emacs_keys", self.emacs_keys));
@@ -293,6 +307,7 @@ mod tests {
             editor_font: Some(String::new()),
             read_size: Some(99),
             editor_size: Some(16),
+            cjk_size: Some(300),
             top_bar_labels: Some("beside".into()),
         });
         assert_eq!(
@@ -304,12 +319,13 @@ mod tests {
                 read_size: 28,
                 editor_font: None,
                 editor_size: 16,
+                cjk_size: 200,
                 top_bar_labels: Labels::Beside,
                 emacs_keys: true,
                 agenda: AgendaPrefs::default(),
             }
         );
-        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems.len(), 2, "{problems:?}");
         let (s, problems) = Settings::from_config(&AppearanceConfig {
             colours: Some("purple".into()),
             ..AppearanceConfig::default()
@@ -331,6 +347,7 @@ mod tests {
             read_size: 18,
             editor_font: Some("Fira Code".into()),
             editor_size: 12,
+            cjk_size: 125,
             top_bar_labels: Labels::Below,
             emacs_keys: false,
             agenda: AgendaPrefs {

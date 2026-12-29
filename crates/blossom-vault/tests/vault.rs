@@ -311,6 +311,32 @@ mod ops {
     }
 
     #[test]
+    fn headings_are_reordered_and_put_back() {
+        // S28 R3, R4.
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        put(r, "a.org", "* one\n** child\n* two\n* three\n");
+        let v = vault(r);
+        let (one, two) = (h("a.org", 0, "one"), h("a.org", 2, "two"));
+        let out = v.reorder(&one, &two, true).unwrap();
+        assert_eq!(
+            (out.heading, out.message.as_str()),
+            (Some(1), "Moved after two")
+        );
+        assert_eq!(read(r, "a.org"), "* two\n* one\n** child\n* three\n");
+        v.restore(&out.changes).unwrap();
+        assert_eq!(read(r, "a.org"), "* one\n** child\n* two\n* three\n");
+        assert!(matches!(
+            v.reorder(&one, &two, false),
+            Err(OpError::Nothing(_))
+        ));
+        assert!(matches!(
+            v.reorder(&one, &h("a.org", 2, "gone"), false),
+            Err(OpError::Moved)
+        ));
+    }
+
+    #[test]
     fn archive_locations_follow_emacs() {
         let dir = tempfile::tempdir().unwrap();
         let r = dir.path();

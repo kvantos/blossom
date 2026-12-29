@@ -45,6 +45,58 @@ pub struct Config {
     pub headings: HeadingsConfig,
     /// `[import]`: summaries and OCR for imported files (S20).
     pub import: ImportConfig,
+    /// `[writing]`: spelling, grammar and style (S33).
+    pub writing: WritingConfig,
+}
+
+/// The `[writing]` table: where `OfflineGloss` is. Without any of it, the
+/// `offlinegloss` program on PATH is used.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct WritingConfig {
+    /// The program.
+    pub program: Option<String>,
+    /// A server's address, used instead of the program.
+    pub server: Option<String>,
+    /// The server's access token.
+    pub token: Option<Secret>,
+}
+
+/// Text that is never shown in messages or logs.
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
+/// What a parser says is wrong with a config's `text`: `full`, which
+/// quotes the line at `span`, or only `message` when a secret may be in
+/// that line (S33 R9).
+#[must_use]
+pub fn problem(
+    message: &str,
+    full: String,
+    span: Option<std::ops::Range<usize>>,
+    text: &str,
+) -> String {
+    let line = span.and_then(|at| {
+        let start = text.get(..at.start)?.rfind('\n').map_or(0, |n| n + 1);
+        let end = text.get(at.end..)?.find('\n');
+        text.get(start..end.map_or(text.len(), |n| at.end + n))
+    });
+    if line.is_none_or(|l| l.contains("token")) {
+        message.to_string()
+    } else {
+        full
+    }
+}
+
+fn parse(text: &str) -> Result<Config, String> {
+    toml::from_str(text).map_err(|e| problem(e.message(), e.to_string(), e.span(), text))
 }
 
 /// The `[agenda]` table, read by the app. The app checks the values and
@@ -103,6 +155,9 @@ pub struct AppearanceConfig {
     pub editor_font: Option<String>,
     /// The editor's size in pixels.
     pub editor_size: Option<u32>,
+    /// Chinese, Japanese and Korean characters in percent of the letters
+    /// beside them, 100 to 200.
+    pub cjk_size: Option<u32>,
     /// The top bar's labels: `none` (default; a hint on hover), `below` or
     /// `beside` the icons.
     pub top_bar_labels: Option<String>,
@@ -376,7 +431,7 @@ impl Config {
     /// A message naming the file when it can't be read or parsed.
     pub fn load(path: &Path) -> Result<Config, String> {
         match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Ok(text) => parse(&text).map_err(|e| format!("{}: {e}", path.display())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
@@ -623,6 +678,27 @@ mod tests {
         );
         assert_eq!(Config::default().semantic, SemanticConfig::default());
         assert!(toml::from_str::<Config>("[semantic]\nmodle = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn a_token_is_never_shown() {
+        // S33 R9.
+        let text = "[writing]\nserver = \"http://h\"\ntoken = \"s3cret\"\n";
+        let c: Config = toml::from_str(text).unwrap();
+        assert_eq!(c.writing.token, Some(Secret("s3cret".into())));
+        assert!(!format!("{c:?}").contains("s3cret"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for bad in [
+            "[writing]\ntoken = s3cret\n",
+            "[writing]\ntoken = \"s3cret\n",
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            let e = Config::load(&path).unwrap_err();
+            assert!(!e.contains("s3cret"), "{e}");
+        }
+        std::fs::write(&path, "[writing]\nserver = 12\n").unwrap();
+        assert!(Config::load(&path).unwrap_err().contains("server = 12"));
     }
 
     #[test]

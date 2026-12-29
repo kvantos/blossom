@@ -99,6 +99,20 @@ pub fn blocks(text: &str) -> Vec<Block> {
     out
 }
 
+/// A heading title's inline markup as spans.
+#[must_use]
+pub fn title_spans(title: &str) -> Vec<Span> {
+    match blocks(title).into_iter().next() {
+        Some(Block::Paragraph(spans)) => spans,
+        _ => vec![Span {
+            image: false,
+            text: title.to_string(),
+            style: Style::default(),
+            link: None,
+        }],
+    }
+}
+
 fn plain(text: &str) -> Span {
     Span {
         text: text.to_string(),

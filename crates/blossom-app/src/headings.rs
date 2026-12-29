@@ -20,11 +20,19 @@ pub enum Sort {
     Scheduled,
     /// In progress, open, notes, done.
     Status,
+    /// Last edited first (S28 R5).
+    Edited,
 }
 
 impl Sort {
     /// Every order, for the picker.
-    pub const ALL: [Sort; 4] = [Sort::File, Sort::Deadline, Sort::Scheduled, Sort::Status];
+    pub const ALL: [Sort; 5] = [
+        Sort::File,
+        Sort::Edited,
+        Sort::Deadline,
+        Sort::Scheduled,
+        Sort::Status,
+    ];
 }
 
 impl std::fmt::Display for Sort {
@@ -34,6 +42,7 @@ impl std::fmt::Display for Sort {
             Sort::Deadline => "By deadline",
             Sort::Scheduled => "By scheduled date",
             Sort::Status => "By status",
+            Sort::Edited => "Recently edited",
         })
     }
 }
@@ -90,12 +99,14 @@ pub fn flat(sort: Sort, filter: &BTreeSet<Show>) -> bool {
     sort != Sort::File || !filter.is_empty()
 }
 
-/// The headings to show, flat, in order (S21 R1–R4).
+/// The headings to show, flat, in order (S21 R1–R4). `edited` is when each
+/// heading was last edited, for that order (S28 R5).
 pub fn list(
     doc: &Document,
     sort: Sort,
     filter: &BTreeSet<Show>,
     in_progress: &[String],
+    edited: &[Option<i64>],
 ) -> Vec<usize> {
     let kinds: Vec<Kind> = (0..doc.headings().len())
         .map(|i| kind(doc, i, in_progress))
@@ -118,6 +129,11 @@ pub fn list(
     };
     match sort {
         Sort::File => {}
+        // Latest first; ones without a time after, in file order.
+        Sort::Edited => out.sort_by_key(|&i| {
+            let time = edited.get(i).copied().flatten();
+            (time.is_none(), std::cmp::Reverse(time))
+        }),
         Sort::Deadline => out.sort_by_key(by(true)),
         Sort::Scheduled => out.sort_by_key(by(false)),
         Sort::Status => out.sort_by_key(|&i| {
@@ -164,7 +180,8 @@ pub fn arrange<'n>(
         .collect();
     let when = |t: Option<&Timestamp>| t.map_or((1, None), |t| (0, Some((t.date, t.time))));
     match sort {
-        Sort::File => {}
+        // The search has no edit times and doesn't offer that order.
+        Sort::File | Sort::Edited => {}
         Sort::Deadline => out.sort_by_key(|n| when(n.deadline.as_ref())),
         Sort::Scheduled => out.sort_by_key(|n| when(n.scheduled.as_ref())),
         Sort::Status => out.sort_by_key(|n| {
@@ -268,7 +285,13 @@ mod tests {
         let filter: BTreeSet<Show> = filter.iter().copied().collect();
         titles(
             &doc,
-            &list(&doc, sort, &filter, &["IN-PROGRESS".to_string()]),
+            &list(
+                &doc,
+                sort,
+                &filter,
+                &["IN-PROGRESS".to_string()],
+                &[None, Some(5), None, Some(9), Some(5)],
+            ),
         )
     }
 
@@ -313,6 +336,23 @@ mod tests {
                 "Garden",
                 "Buy seeds",
                 "Build bed",
+                "Ideas",
+                "Paint"
+            ]
+        );
+    }
+
+    #[test]
+    fn recently_edited_first_the_rest_in_file_order() {
+        // S28 R5, R6.
+        assert_eq!(
+            run(Sort::Edited, &[]),
+            [
+                "Build bed",
+                "Dig",
+                "Water",
+                "Garden",
+                "Buy seeds",
                 "Ideas",
                 "Paint"
             ]

@@ -7,8 +7,10 @@ use std::sync::Arc;
 use blossom_core::Keywords;
 use blossom_core::editing::{self, ListContinue};
 use blossom_core::highlight::{self, Kind, LineState};
+use blossom_semantic::writing::Kind as Finding;
 use iced::advanced::text::highlighter::{self, Format};
 use iced::keyboard::{self, Key, key};
+use iced::widget::text::LineHeight;
 use iced::widget::text_editor::{Action, Binding, Content, Cursor, Edit, KeyPress, Motion};
 use iced::{Color, Font, Theme, font};
 
@@ -22,13 +24,20 @@ pub struct Settings {
     pub keywords: Keywords,
     /// The editor's font family.
     pub family: font::Family,
+    /// The larger font for Chinese characters, when set (S30 R3).
+    pub cjk: Option<&'static str>,
+    /// What a check found: line, bytes in it and kind (S33 R3).
+    pub findings: Vec<(usize, Range<usize>, Finding)>,
 }
 
 /// A highlighted run: what it is, and the family to draw it in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mark {
-    /// What the run is.
-    pub kind: Kind,
+    /// What the run is; `None` for plain Chinese characters, which only
+    /// get their font.
+    pub kind: Option<Kind>,
+    /// A check found something here.
+    pub finding: Option<Finding>,
     /// The editor's font family.
     pub family: font::Family,
 }
@@ -73,10 +82,30 @@ impl highlighter::Highlighter for Org {
         self.states.truncate(self.current);
         self.states.push(state);
         let family = self.settings.family;
-        runs.into_iter()
-            .map(|(range, kind)| (range, Mark { kind, family }))
-            .collect::<Vec<_>>()
+        let mut out: Vec<(Range<usize>, Mark)> = runs
             .into_iter()
+            .map(|(range, kind)| {
+                let kind = Some(kind);
+                let finding = None;
+                (
+                    range,
+                    Mark {
+                        kind,
+                        finding,
+                        family,
+                    },
+                )
+            })
+            .collect();
+        if let Some(name) = self.settings.cjk {
+            larger(line, font::Family::Name(name), &mut out);
+        }
+        self.settings.findings.iter().for_each(|(n, at, finding)| {
+            if *n + 1 == self.current && at.end <= line.len() {
+                found(at, *finding, family, &mut out);
+            }
+        });
+        out.into_iter()
     }
 
     fn current_line(&self) -> usize {
@@ -84,10 +113,116 @@ impl highlighter::Highlighter for Org {
     }
 }
 
+/// Marks what a check found over the marks there, keeping the larger font
+/// of Chinese characters.
+fn found(
+    at: &Range<usize>,
+    finding: Finding,
+    family: font::Family,
+    marks: &mut Vec<(Range<usize>, Mark)>,
+) {
+    let known = marks.len();
+    let mark = |family| Mark {
+        kind: None,
+        finding: Some(finding),
+        family,
+    };
+    marks.push((at.clone(), mark(family)));
+    for n in 0..known {
+        let (there, m) = &marks[n];
+        let both = at.start.max(there.start)..at.end.min(there.end);
+        if m.family != family && !both.is_empty() {
+            let family = m.family;
+            marks.push((both, mark(family)));
+        }
+    }
+}
+
+/// The colour of a finding: red for spelling, violet for grammar, blue for
+/// style, whatever the theme.
+pub fn finding_ink(theme: &Theme, kind: Finding) -> Color {
+    let dark = theme.extended_palette().is_dark;
+    let (r, g, b) = match (kind, dark) {
+        (Finding::Spelling, false) => (200, 30, 30),
+        (Finding::Spelling, true) => (255, 120, 110),
+        (Finding::Grammar, false) => (130, 50, 190),
+        (Finding::Grammar, true) => (205, 150, 255),
+        (Finding::Style, false) => (20, 100, 190),
+        (Finding::Style, true) => (120, 185, 255),
+    };
+    Color::from_rgb8(r, g, b)
+}
+
+/// Adds a mark in `family` over every Chinese part of `line`, keeping what
+/// the text there is; a later mark wins over an earlier one.
+fn larger(line: &str, family: font::Family, marks: &mut Vec<(Range<usize>, Mark)>) {
+    let known = marks.len();
+    for (run, _) in crate::cjk::runs(line).into_iter().filter(|(_, cjk)| *cjk) {
+        let plain = Mark {
+            kind: None,
+            finding: None,
+            family,
+        };
+        marks.push((run.clone(), plain));
+        for n in 0..known {
+            let (at, mark) = &marks[n];
+            let both = at.start.max(run.start)..at.end.min(run.end);
+            if !both.is_empty() {
+                let kind = mark.kind;
+                marks.push((both, Mark { kind, ..plain }));
+            }
+        }
+    }
+}
+
+/// The editor's line height: roomier when its text has Chinese characters
+/// `percent` as large as the letters, so lines don't touch (S30 R4).
+pub fn line_height(content: &Content, percent: u32) -> LineHeight {
+    const NORMAL: f32 = 1.3;
+    if percent <= 100
+        || !content
+            .lines()
+            .any(|l| l.text.chars().any(crate::cjk::is_cjk))
+    {
+        return LineHeight::Relative(NORMAL);
+    }
+    #[allow(clippy::cast_precision_loss)] // at most 200
+    let scale = percent as f32 / 100.0;
+    LineHeight::Relative(NORMAL.max(scale * 1.2))
+}
+
 /// How a highlight looks in `theme`.
 #[allow(clippy::trivially_copy_pass_by_ref)] // iced fixes the signature
 pub fn format(mark: &Mark, theme: &Theme) -> Format<Font> {
-    let kind = &mark.kind;
+    // The three differ without colour too: bold, italic, neither.
+    if let Some(finding) = mark.finding {
+        return Format {
+            color: Some(finding_ink(theme, finding)),
+            font: Some(Font {
+                family: mark.family,
+                weight: if finding == Finding::Spelling {
+                    font::Weight::Bold
+                } else {
+                    font::Weight::Normal
+                },
+                style: if finding == Finding::Grammar {
+                    font::Style::Italic
+                } else {
+                    font::Style::Normal
+                },
+                ..Font::MONOSPACE
+            }),
+        };
+    }
+    let Some(kind) = &mark.kind else {
+        return Format {
+            color: None,
+            font: Some(Font {
+                family: mark.family,
+                ..Font::MONOSPACE
+            }),
+        };
+    };
     let p = theme.palette();
     let dim = style::dim(theme);
     let bold = Font {
@@ -121,7 +256,13 @@ pub fn format(mark: &Mark, theme: &Theme) -> Format<Font> {
         Kind::Code | Kind::Block => {
             return Format {
                 color: Some(style::code_ink(theme)),
-                font: Some(Font::MONOSPACE),
+                font: Some(match mark.family {
+                    font::Family::Name(n) if crate::cjk::is_scaled(n) => Font {
+                        family: mark.family,
+                        ..Font::MONOSPACE
+                    },
+                    _ => Font::MONOSPACE,
+                }),
             };
         }
         Kind::Strike | Kind::Underline => (Some(dim), None),
@@ -158,6 +299,8 @@ pub enum Command {
     Save,
     /// Enter, with list continuation.
     Enter,
+    /// Tab (in) and Shift+Tab (out): the lines move a level (S26 R3).
+    Indent(bool),
     /// Ctrl/Cmd+V: an image on the clipboard is attached, text is pasted.
     Paste,
     /// An Emacs kill: the text goes to the kill ring.
@@ -284,6 +427,12 @@ pub fn bindings<M>(
                 return Some(Binding::Custom(on(Command::Paste)));
             }
             Key::Named(key::Named::Escape) => return Some(Binding::Custom(on(Command::Done))),
+            Key::Named(key::Named::Tab) if m == keyboard::Modifiers::empty() => {
+                return Some(Binding::Custom(on(Command::Indent(true))));
+            }
+            Key::Named(key::Named::Tab) if m == keyboard::Modifiers::SHIFT => {
+                return Some(Binding::Custom(on(Command::Indent(false))));
+            }
             Key::Named(key::Named::Enter) if m.command() && !m.shift() && !m.alt() => {
                 return Some(Binding::Custom(on(Command::Save)));
             }
@@ -479,10 +628,45 @@ mod tests {
     }
 
     #[test]
+    fn chinese_gets_its_own_font_and_keeps_its_colour() {
+        // S30 R3: the scaled family over each Chinese run, headings bold.
+        let mut h = Org::new(&Settings {
+            keywords: Keywords::default(),
+            family: Font::MONOSPACE.family,
+            cjk: Some("Blossom CJK 125 monospace"),
+            findings: Vec::new(),
+        });
+        let line = "* TODO 学习 now";
+        let at = line.find('学').unwrap();
+        let marks: Vec<_> = h.highlight_line(line).collect();
+        let last = marks.iter().rfind(|(r, _)| r.contains(&at)).unwrap();
+        assert_eq!(last.0, at..at + 6);
+        assert_eq!(last.1.kind, Some(Kind::Heading(1)));
+        let theme = crate::style::theme(crate::style::Colours::Blossom, iced::theme::Mode::Light);
+        let font = format(&last.1, &theme).font.unwrap();
+        assert_eq!(font.weight, font::Weight::Bold);
+        assert_eq!(font.family, font::Family::Name("Blossom CJK 125 monospace"));
+        // Plain text around it has no mark; plain Chinese has.
+        let marks: Vec<_> = h.highlight_line("say 你好 twice").collect();
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].0.clone(), marks[0].1.kind), (4..10, None));
+    }
+
+    #[test]
+    fn lines_get_room_only_for_larger_chinese() {
+        let height = |t: &str, p| line_height(&Content::with_text(t), p);
+        assert_eq!(height("你好", 100), LineHeight::Relative(1.3));
+        assert_eq!(height("hello", 200), LineHeight::Relative(1.3));
+        assert_eq!(height("a\n你好", 200), LineHeight::Relative(2.4));
+    }
+
+    #[test]
     fn rehighlights_from_a_changed_line() {
         let mut h = Org::new(&Settings {
             keywords: Keywords::default(),
             family: Font::MONOSPACE.family,
+            cjk: None,
+            findings: Vec::new(),
         });
         let lines = [
             "#+begin_src",
@@ -492,14 +676,54 @@ mod tests {
         ];
         let all: Vec<Vec<Kind>> = lines
             .iter()
-            .map(|l| h.highlight_line(l).map(|(_, m)| m.kind).collect())
+            .map(|l| h.highlight_line(l).map(|(_, m)| m.kind.unwrap()).collect())
             .collect();
         assert_eq!(all[1], [Kind::Block]);
         assert_eq!(all[3][..3], [Kind::Stars, Kind::Heading(1), Kind::Todo]);
         // Line 1 changed: highlighting resumes there with the block state.
         h.change_line(1);
         assert_eq!(h.current_line(), 1);
-        let again: Vec<Kind> = h.highlight_line(lines[1]).map(|(_, m)| m.kind).collect();
+        let again: Vec<Kind> = h
+            .highlight_line(lines[1])
+            .map(|(_, m)| m.kind.unwrap())
+            .collect();
         assert_eq!(again, [Kind::Block]);
+    }
+
+    #[test]
+    fn findings_are_marked_over_the_rest() {
+        // S33 R3.
+        let mut h = Org::new(&Settings {
+            keywords: Keywords::default(),
+            family: font::Family::Monospace,
+            cjk: Some("Large"),
+            findings: vec![(1, 2..11, Finding::Style), (1, 90..95, Finding::Grammar)],
+        });
+        assert!(h.highlight_line("* a").all(|(_, m)| m.finding.is_none()));
+        let marks: Vec<_> = h
+            .highlight_line("a *b* 中文 c")
+            .filter(|(_, m)| m.finding.is_some())
+            .map(|(at, m)| (at, m.family))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (2..11, font::Family::Monospace),
+                (6..11, font::Family::Name("Large"))
+            ]
+        );
+        // Told apart without colour too.
+        for theme in [Theme::Light, Theme::Dark] {
+            let look = |finding| {
+                let mark = Mark {
+                    kind: None,
+                    finding: Some(finding),
+                    family: font::Family::Monospace,
+                };
+                format(&mark, &theme).font.unwrap()
+            };
+            let all = [Finding::Spelling, Finding::Grammar, Finding::Style].map(look);
+            assert!(all[0] != all[1] && all[1] != all[2] && all[0] != all[2]);
+        }
     }
 }

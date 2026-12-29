@@ -57,6 +57,7 @@ SCREENS = {
     "settings-notes": {"BLOSSOM_SCREENSHOT_APPEARANCE": "1", "BLOSSOM_SCREENSHOT_SECTION": "notes"},
     "settings-search": {"BLOSSOM_SCREENSHOT_APPEARANCE": "1", "BLOSSOM_SCREENSHOT_SECTION": "search"},
     "settings-import": {"BLOSSOM_SCREENSHOT_APPEARANCE": "1", "BLOSSOM_SCREENSHOT_SECTION": "import"},
+    "settings-writing": {"BLOSSOM_SCREENSHOT_APPEARANCE": "1", "BLOSSOM_SCREENSHOT_SECTION": "writing"},
     "new-file": {"BLOSSOM_SCREENSHOT_NEW_FILE": "recipes"},
     "menu-heading": {"BLOSSOM_SCREENSHOT_MENU": "heading"},
     "headings-status": {"BLOSSOM_SCREENSHOT_SORT": "status"},
@@ -161,6 +162,7 @@ A rain barrel under the gutter.
 def shot(theme, name, extra, folder, home):
     out = OUT / theme / f"{name}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)  # an old picture must not pass for a new one
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("BLOSSOM_") and k != "WAYLAND_DISPLAY"}
     env.update({

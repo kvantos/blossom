@@ -106,6 +106,15 @@ pub enum Op {
         /// The destination heading, or `None` for the file's top level.
         under: Option<HeadingRef>,
     },
+    /// Move a heading next to another of its file (S28 R3).
+    Reorder {
+        /// The heading.
+        heading: HeadingRef,
+        /// The one it goes next to.
+        to: HeadingRef,
+        /// After it and everything in it, not before it.
+        after: bool,
+    },
     /// Archive a heading.
     Archive(HeadingRef),
     /// Create a file holding `text`.
@@ -144,6 +153,8 @@ pub struct RefileTarget {
     pub heading: Option<HeadingRef>,
     /// "Projects / Blossom" (empty for a file).
     pub outline: String,
+    /// The heading's level; 0 for a file.
+    pub level: usize,
 }
 
 /// A request from the UI.
@@ -1034,6 +1045,7 @@ fn run_op(o: &Open, op: Op) -> Result<Outcome, OpError> {
             file,
             under,
         } => o.vault.refile(&heading, &file, under.as_ref()),
+        Op::Reorder { heading, to, after } => o.vault.reorder(&heading, &to, after),
         Op::Archive(h) => o.vault.archive(&h, &o.settings.archive, now),
         Op::Capture {
             file,
@@ -1191,6 +1203,7 @@ fn targets(o: &Open) -> Vec<RefileTarget> {
                 path: r.path.clone(),
                 heading: None,
                 outline: String::new(),
+                level: 0,
             });
             path_titles.clear();
         }
@@ -1204,6 +1217,7 @@ fn targets(o: &Open) -> Vec<RefileTarget> {
                 title: r.title.clone(),
             }),
             outline: path_titles.join(" / "),
+            level: r.level,
         });
     }
     out

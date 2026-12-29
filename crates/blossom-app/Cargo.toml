@@ -27,6 +27,7 @@ chrono-tz = "0.10.4"
 fontdb.workspace = true
 iced.workspace = true
 image.workspace = true
+krilla.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }

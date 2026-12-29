@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use iced::highlighter::{Settings, Stream, Theme as Palette};
 use iced::widget::text::Span;
-use iced::widget::{button, column, container, rich_text, row, space, text};
+use iced::widget::{button, column, container, row, space, text};
 use iced::{Color, Element, Fill, Theme};
 
 use crate::read::Ink;
@@ -88,11 +88,12 @@ fn runs(language: &str, code: &str, dark: bool) -> Rc<Runs> {
 }
 
 /// The spans of `code`, coloured for `language` (none: plain).
-fn spans<'a, M>(language: Option<&str>, code: &'a str, ink: Ink) -> Vec<Span<'a, M>> {
+pub fn spans<'a, M: Clone>(language: Option<&str>, code: &'a str, ink: Ink) -> Vec<Span<'a, M>> {
     let size = ink.size.saturating_sub(1);
     let plain = |s: &'a str| Span::new(s).font(ink.code).size(size);
+    let cut = |span: Span<'a, M>, s: &'a str| crate::read::larger(span, s, size, ink.cjk);
     let Some(language) = language.filter(|l| !l.is_empty()) else {
-        return vec![plain(code)];
+        return cut(plain(code), code);
     };
     let runs = runs(language, code, ink.dark);
     let mut out = Vec::new();
@@ -106,17 +107,18 @@ fn spans<'a, M>(language: Option<&str>, code: &'a str, ink: Ink) -> Vec<Span<'a,
                 continue;
             };
             if range.start > at {
-                out.push(plain(&line[at..range.start]));
+                out.extend(cut(plain(&line[at..range.start]), &line[at..range.start]));
             }
             let span = plain(piece);
-            out.push(match colour {
+            let span = match colour {
                 Some(c) => span.color(*c),
                 None => span,
-            });
+            };
+            out.extend(cut(span, piece));
             at = range.end;
         }
         if at < line.len() {
-            out.push(plain(&line[at..]));
+            out.extend(cut(plain(&line[at..]), &line[at..]));
         }
     }
     out
@@ -125,8 +127,7 @@ fn spans<'a, M>(language: Option<&str>, code: &'a str, ink: Ink) -> Vec<Span<'a,
 /// A code block: the language and Copy at the top right, the code below.
 pub fn view<'a, M: Clone + 'a>(
     language: Option<&'a str>,
-    code: &'a str,
-    ink: Ink,
+    code: impl Into<Element<'a, M>>,
     copy: M,
 ) -> Element<'a, M> {
     let label = language.filter(|l| !l.is_empty()).unwrap_or("");
@@ -142,7 +143,7 @@ pub fn view<'a, M: Clone + 'a>(
     ]
     .spacing(8)
     .align_y(iced::Center);
-    container(column![top, rich_text(spans::<()>(language, code, ink))].spacing(2))
+    container(column![top, code.into()].spacing(2))
         .padding(iced::Padding::default().top(4).right(8).bottom(10).left(10))
         .width(Fill)
         .style(style::code_block)
@@ -193,9 +194,10 @@ mod tests {
             body: iced::Font::DEFAULT,
             code: iced::Font::MONOSPACE,
             size: 14,
+            cjk: 150,
             dark: false,
         };
-        let code = "let s = \"кофе\"; // ok\nx";
+        let code = "let s = \"кофе 咖啡\"; // ok\nx";
         for lang in [Some("rust"), Some("nope"), None] {
             let joined: String = spans::<()>(lang, code, ink)
                 .iter()

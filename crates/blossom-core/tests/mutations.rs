@@ -466,6 +466,49 @@ fn delete_subtree() {
 }
 
 #[test]
+fn subtrees_move_before_and_after_headings() {
+    // S28 R3, R4.
+    let text = "* a\n** a1\n* b\nbody\n** b1\n*** b2\n* c\n";
+    let moved = |i, at| {
+        let mut d = Document::parse(text, Keywords::default());
+        d.move_to(i, at).map(|n| (n, d.text().to_string()))
+    };
+    let ok = |n, t: &str| Ok((n, t.to_string()));
+    assert_eq!(
+        moved(5, InsertAt::Before(0)),
+        ok(0, "* c\n* a\n** a1\n* b\nbody\n** b1\n*** b2\n")
+    );
+    // After a heading: after everything in it.
+    assert_eq!(
+        moved(0, InsertAt::After(2)),
+        ok(3, "* b\nbody\n** b1\n*** b2\n* a\n** a1\n* c\n")
+    );
+    // It takes the level of its new place, its subtree too.
+    assert_eq!(
+        moved(2, InsertAt::Before(1)),
+        ok(1, "* a\n** b\nbody\n*** b1\n**** b2\n** a1\n* c\n")
+    );
+    // Out of its own parent.
+    assert_eq!(
+        moved(3, InsertAt::After(2)),
+        ok(3, "* a\n** a1\n* b\nbody\n* b1\n** b2\n* c\n")
+    );
+    // Before the next one: nothing changes.
+    assert_eq!(moved(0, InsertAt::Before(2)), ok(0, text));
+    for at in [
+        InsertAt::Before(2),
+        InsertAt::After(4),
+        InsertAt::LastChild(3),
+    ] {
+        assert_eq!(moved(2, at), Err(EditError::TargetInsideSubtree));
+    }
+    assert_eq!(
+        moved(0, InsertAt::After(9)),
+        Err(EditError::NoSuchHeading(9))
+    );
+}
+
+#[test]
 fn refile_within_file() {
     let mut d = doc(TREE);
     assert_eq!(d.refile(0, Some(4)), Ok(3));

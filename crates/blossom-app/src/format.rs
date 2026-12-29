@@ -31,6 +31,10 @@ pub enum Format {
     List,
     /// `- [ ] ` before each line.
     Checkbox,
+    /// The lines one level in (S26 R3).
+    Indent,
+    /// The lines one level out.
+    Outdent,
     /// UPPERCASE.
     Upper,
     /// lowercase.
@@ -39,7 +43,7 @@ pub enum Format {
 
 impl Format {
     /// Every button, in toolbar order.
-    pub const ALL: [Format; 10] = [
+    pub const ALL: [Format; 12] = [
         Format::Bold,
         Format::Italic,
         Format::Underline,
@@ -48,6 +52,8 @@ impl Format {
         Format::Link,
         Format::List,
         Format::Checkbox,
+        Format::Outdent,
+        Format::Indent,
         Format::Upper,
         Format::Lower,
     ];
@@ -64,6 +70,8 @@ impl Format {
             Format::Link => "Link",
             Format::List => "List",
             Format::Checkbox => "Checklist",
+            Format::Indent => "Indent",
+            Format::Outdent => "Outdent",
             Format::Upper => "UPPER",
             Format::Lower => "lower",
         }
@@ -81,6 +89,8 @@ impl Format {
             Format::Link => "Link  [[url][text]]",
             Format::List => "List  - item",
             Format::Checkbox => "Checkboxes  - [ ] item",
+            Format::Indent => "Move the lines a level in  Tab",
+            Format::Outdent => "Move the lines a level out  Shift+Tab",
             Format::Upper => "UPPERCASE",
             Format::Lower => "lowercase",
         }
@@ -204,6 +214,8 @@ pub fn apply(content: &mut Content, f: Format) -> bool {
         Format::Link => link(content),
         Format::List => lines(content, false),
         Format::Checkbox => lines(content, true),
+        Format::Indent => indent(content, true),
+        Format::Outdent => indent(content, false),
         Format::Upper => case(content, true),
         Format::Lower => case(content, false),
         _ => false,
@@ -492,6 +504,62 @@ fn lines(content: &mut Content, checkbox: bool) -> bool {
     true
 }
 
+/// Tab and Shift+Tab (S26 R3): the selected lines one level in (`deeper`)
+/// or out; without a selection the cursor's line, a list item with what is
+/// nested in it. Whether the text changed.
+pub fn indent(content: &mut Content, deeper: bool) -> bool {
+    use blossom_core::editing::{indent_lines, item_end};
+    let cursor = content.cursor();
+    let all: Vec<String> = (0..content.line_count())
+        .map(|n| {
+            content
+                .line(n)
+                .map_or_else(String::new, |l| l.text.into_owned())
+        })
+        .collect();
+    let selected = bounds(cursor).filter(|(a, b)| a != b);
+    let (first, last) = match selected {
+        // A selection ending at the start of a line leaves that line alone.
+        Some((a, b)) if b.line > a.line && b.column == 0 => (a.line, b.line - 1),
+        Some((a, b)) => (a.line, b.line),
+        None => (cursor.position.line, item_end(&all, cursor.position.line)),
+    };
+    let new = indent_lines(&all, first..last + 1, deeper);
+    let Some(old) = all.get(first..=last).filter(|old| **old != new[..]) else {
+        return false;
+    };
+    let end = |lines: &[String]| Position {
+        line: last,
+        column: lines.last().map_or(0, String::len),
+    };
+    let start = Position {
+        line: first,
+        column: 0,
+    };
+    content.move_to(Cursor {
+        position: end(old),
+        selection: Some(start),
+    });
+    paste(content, &new.join("\n"));
+    content.move_to(if selected.is_some() {
+        Cursor {
+            position: end(&new),
+            selection: Some(start),
+        }
+    } else {
+        // The cursor stays by the same letter.
+        let after = old[0].len().saturating_sub(cursor.position.column);
+        Cursor {
+            position: Position {
+                line: first,
+                column: new[0].len().saturating_sub(after),
+            },
+            selection: None,
+        }
+    });
+    true
+}
+
 fn case(content: &mut Content, upper: bool) -> bool {
     let cursor = content.cursor();
     let Some((a, b)) = bounds(cursor) else {
@@ -523,6 +591,7 @@ pub fn toolbar<'a>(
     level: usize,
     languages: &'a iced::widget::combo_box::State<String>,
     language: Option<&'a String>,
+    picture: bool,
 ) -> iced::Element<'a, crate::app::Message> {
     use iced::widget::{container, row, text, tooltip};
     use iced::{Font, font};
@@ -551,6 +620,8 @@ pub fn toolbar<'a>(
             Format::Link => icons::view(&icons::LINK, crate::app::ACTION_ICON, false),
             Format::List => icons::view(&icons::LIST, crate::app::ACTION_ICON, false),
             Format::Checkbox => icons::view(&icons::CHECKBOX, crate::app::ACTION_ICON, false),
+            Format::Indent => icons::view(&icons::INDENT, crate::app::ACTION_ICON, false),
+            Format::Outdent => icons::view(&icons::OUTDENT, crate::app::ACTION_ICON, false),
             Format::Upper => letter("AB", Font::DEFAULT),
             Format::Lower => letter("ab", Font::DEFAULT),
         };
@@ -563,6 +634,15 @@ pub fn toolbar<'a>(
             f.name().to_string(),
             Some(Message::Format(f)),
             false,
+        )
+    });
+    // Not in capture: its entry isn't in a file yet that could hold one.
+    let picture = picture.then(|| {
+        crate::app::icon_action(
+            &icons::PICTURE,
+            "Picture…",
+            crate::app::PICTURE_HINT.into(),
+            Some(Message::InsertPicture),
         )
     });
     let picker = tooltip(
@@ -595,6 +675,7 @@ pub fn toolbar<'a>(
     row![picker]
         .extend(buttons)
         .push(blocks)
+        .push(picture)
         .spacing(2)
         .align_y(iced::Center)
         .wrap()
@@ -761,6 +842,33 @@ mod tests {
         });
         apply(&mut c, Format::List);
         assert_eq!(c.text(), "a\n- b");
+    }
+
+    #[test]
+    fn tab_moves_lines_and_keeps_the_place() {
+        // S26 R3: the selection stays on the lines, the cursor by its letter.
+        let mut c = Content::with_text("1. one\n- a\n- b\n");
+        c.move_to(Cursor {
+            position: Position { line: 3, column: 0 },
+            selection: Some(Position { line: 1, column: 0 }),
+        });
+        assert!(indent(&mut c, true));
+        assert_eq!(c.text().trim_end(), "1. one\n   - a\n   - b");
+        assert!(indent(&mut c, false));
+        assert_eq!(c.text().trim_end(), "1. one\n- a\n- b");
+        assert!(!indent(&mut c, false));
+        // No selection: the item goes with what is nested in it.
+        let mut c = Content::with_text("- x\n- a\n  - b\n- c\n");
+        c.move_to(Cursor {
+            position: Position { line: 1, column: 3 },
+            selection: None,
+        });
+        assert!(indent(&mut c, true));
+        assert_eq!(c.text().trim_end(), "- x\n  - a\n    - b\n- c");
+        assert_eq!(c.cursor().position, Position { line: 1, column: 5 });
+        // A heading stays.
+        let mut c = Content::with_text("* Head\n");
+        assert!(!indent(&mut c, true));
     }
 
     #[test]

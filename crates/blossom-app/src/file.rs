@@ -53,6 +53,8 @@ pub struct SectionEditor {
     pub content: Content,
     /// The bytes of the document it shows.
     pub range: Range<usize>,
+    /// What a check found in it (S33).
+    pub writing: crate::writing::Writing,
 }
 
 impl SectionEditor {
@@ -62,14 +64,16 @@ impl SectionEditor {
         SectionEditor {
             content: Content::with_text(&doc.text()[range.clone()]),
             range,
+            writing: crate::writing::Writing::default(),
         }
     }
 
     /// Shows `range` of `doc`, keeping the cursor where it was if possible.
-    fn reload(&mut self, doc: &Document, range: Range<usize>, cursor: Cursor) {
+    pub fn reload(&mut self, doc: &Document, range: Range<usize>, cursor: Cursor) {
         let text = &doc.text()[range.clone()];
         if self.content.text() != text {
             self.content = Content::with_text(text);
+            self.writing.sync(&self.content.text());
         }
         self.range = range;
         let cursor = clamp(&self.content, cursor);
@@ -154,6 +158,8 @@ pub struct OpenFile {
     pub selected: Selected,
     /// The read view of `selected`.
     pub blocks: Vec<Block>,
+    /// What is selected in `blocks` (S27).
+    pub picked: Option<crate::select::Picked>,
     /// The file was deleted or moved.
     pub missing: bool,
     /// The section editor, while editing.
@@ -180,6 +186,7 @@ impl OpenFile {
             folded: HashSet::new(),
             selected: Selected::Nothing,
             blocks: Vec::new(),
+            picked: None,
             missing: false,
             editor: None,
             undo: Vec::new(),
@@ -340,7 +347,11 @@ impl OpenFile {
                 _ => Selected::Intro,
             }
         };
-        self.folded.retain(|i| *i < doc.headings().len());
+        if let Some(old) = &old
+            && !self.folded.is_empty()
+        {
+            self.folded = carry_folds(old, &doc, &self.folded);
+        }
         self.doc = Some(doc);
         self.missing = false;
         self.refresh_blocks();
@@ -352,11 +363,15 @@ impl OpenFile {
     /// Re-renders the read view.
     pub fn refresh_blocks(&mut self) {
         let Some(doc) = &self.doc else { return };
-        self.blocks = match self.selected {
+        let blocks = match self.selected {
             Selected::Nothing => Vec::new(),
             Selected::Intro => doc.intro_text().map_or_else(Vec::new, render::blocks),
             Selected::Heading(i) => render::blocks(doc.body_text(i)),
         };
+        if blocks != self.blocks {
+            self.picked = None; // its places are gone
+        }
+        self.blocks = blocks;
     }
 
     /// Fills the metadata panel from the selected heading.
@@ -390,6 +405,28 @@ impl OpenFile {
     }
 }
 
+/// The folded headings of `old` in `new`: the same title, counted from the
+/// top among equal ones, so folds stay with their heading when others are
+/// added or moved. A title being typed in keeps its place.
+fn carry_folds(old: &Document, new: &Document, folded: &HashSet<usize>) -> HashSet<usize> {
+    let same = old.headings().len() == new.headings().len();
+    let find = |i: usize| {
+        let title = &old.heading(i)?.title;
+        let nth = old.headings()[..i]
+            .iter()
+            .filter(|h| h.title == *title)
+            .count();
+        new.headings()
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.title == *title)
+            .nth(nth)
+            .map(|(n, _)| n)
+            .or_else(|| same.then_some(i))
+    };
+    folded.iter().filter_map(|&i| find(i)).collect()
+}
+
 /// Whether the outline lists the text before the first heading: when
 /// there is some besides `#+` keywords, or when the file has no headings
 /// (where writing starts). A file with only `#+TITLE:` above its headings
@@ -402,19 +439,7 @@ pub fn has_top(doc: &Document) -> bool {
 /// What the outline and reader call the text before the first heading.
 pub const TOP_LABEL: &str = "Notes at the top";
 
-/// A heading title's inline markup as spans.
-#[must_use]
-pub fn title_spans(title: &str) -> Vec<Span> {
-    match render::blocks(title).into_iter().next() {
-        Some(Block::Paragraph(spans)) => spans,
-        _ => vec![Span {
-            image: false,
-            text: title.to_string(),
-            style: render::Style::default(),
-            link: None,
-        }],
-    }
-}
+pub use render::title_spans;
 
 #[cfg(test)]
 mod tests {

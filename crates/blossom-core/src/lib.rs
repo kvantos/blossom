@@ -7,13 +7,16 @@
 
 pub mod archive;
 pub mod capture;
+pub mod dates;
 mod document;
 pub mod edit;
 pub mod editing;
+pub mod export;
 pub mod highlight;
 mod keywords;
 pub mod kind;
 pub mod render;
+pub mod share;
 mod text;
 mod timestamp;
 

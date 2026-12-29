@@ -754,21 +754,39 @@ impl Document {
     /// [`EditError::NoSuchHeading`], or [`EditError::TargetInsideSubtree`]
     /// when `target` is the heading or one of its descendants.
     pub fn refile(&mut self, index: usize, target: Option<usize>) -> Result<usize, EditError> {
+        self.move_to(
+            index,
+            target.map_or(InsertAt::LastTopLevel, InsertAt::LastChild),
+        )
+    }
+
+    /// Moves the heading's subtree to `at` (indices as they are now),
+    /// re-levelled. Returns its new index.
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::NoSuchHeading`], or [`EditError::TargetInsideSubtree`]
+    /// when `at` names the heading or one of its descendants.
+    pub fn move_to(&mut self, index: usize, at: InsertAt) -> Result<usize, EditError> {
         self.get(index)?;
         let descendants = self.descendants(index);
-        if let Some(t) = target {
+        let count = descendants.len() + 1;
+        // Where the heading `at` names is once the subtree is taken out.
+        let left = |t: usize| {
             self.get(t)?;
             if t == index || descendants.contains(&t) {
                 return Err(EditError::TargetInsideSubtree);
             }
-        }
-        let subtree = self.take_subtree(index)?;
-        let count = descendants.len() + 1;
-        let at = match target {
-            Some(t) if t > index => InsertAt::LastChild(t - count),
-            Some(t) => InsertAt::LastChild(t),
-            None => InsertAt::LastTopLevel,
+            Ok(if t > index { t - count } else { t })
         };
+        let at = match at {
+            InsertAt::FirstChild(t) => InsertAt::FirstChild(left(t)?),
+            InsertAt::LastChild(t) => InsertAt::LastChild(left(t)?),
+            InsertAt::Before(t) => InsertAt::Before(left(t)?),
+            InsertAt::After(t) => InsertAt::After(left(t)?),
+            InsertAt::FirstTopLevel | InsertAt::LastTopLevel => at,
+        };
+        let subtree = self.take_subtree(index)?;
         self.insert_subtree(at, &subtree)
     }
 

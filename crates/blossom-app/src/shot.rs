@@ -134,6 +134,7 @@ impl Plan {
                     "editor" => Some(crate::settings_panel::Section::Editor),
                     "search" => Some(crate::settings_panel::Section::Search),
                     "import" => Some(crate::settings_panel::Section::Import),
+                    "writing" => Some(crate::settings_panel::Section::Writing),
                     _ => None,
                 }),
             diagram: std::env::var("BLOSSOM_SCREENSHOT_DIAGRAM").ok(),

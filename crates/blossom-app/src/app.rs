@@ -21,6 +21,20 @@
 //! the end of the selected heading. Diagrams open in their own editor in
 //! the main area.
 
+mod checking;
+mod exporting;
+mod pictures;
+mod placing;
+mod selection;
+mod text_size;
+
+pub use checking::Check;
+pub use pictures::{AttachmentAction, TextFound};
+pub use selection::TextAction;
+
+/// The hint of the Picture… buttons.
+pub const PICTURE_HINT: &str = "Copy pictures into your notes folder and show them here";
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -191,6 +205,10 @@ pub struct App {
     diagram: Option<DiagramEditor>,
     /// The outline heading under the pointer.
     hover_heading: Option<usize>,
+    /// Where headings go, and when they were edited (S28).
+    placing: placing::Placing,
+    /// Attached files' menu and text (S31).
+    pictures: pictures::Pictures,
     /// The sidebar file under the pointer.
     hover_file: Option<String>,
     /// A heading pressed on or being dragged to a sidebar file.
@@ -208,6 +226,8 @@ pub struct App {
     summary_jobs: u64,
     /// The open right-click menu (S19).
     menu: Option<ContextMenu>,
+    /// The clipboard, once used for formatted text (S27 R4).
+    clipboard: Option<arboard::Clipboard>,
     /// Where the pointer last was, while over the lists (for menus).
     pointer_at: Option<iced::Point>,
     /// A file being renamed in place in the sidebar (S19 R3).
@@ -218,6 +238,8 @@ pub struct App {
     window_size: Option<iced::Size>,
     /// A walkthrough being played (debug builds, S17 R3).
     script: Option<Script>,
+    /// The editor's font for larger Chinese characters (S30 R3).
+    cjk: text_size::Scaled,
 }
 
 /// A file being renamed in the sidebar.
@@ -281,6 +303,43 @@ pub enum View {
 /// Everything that can happen.
 #[derive(Clone, Debug)]
 pub enum Message {
+    /// The open file's text larger or smaller by so many pixels, or back
+    /// to the default (S30 R1).
+    TextSize(Option<i32>),
+    /// The pointer selects in the note's text (S27 R1).
+    Pick(crate::select::Pick),
+    /// A right click in the note's text, at this place in the window.
+    TextMenu(iced::Point),
+    /// Copy the selection, or select all (S27 R2, R3).
+    TextAction(TextAction),
+    /// Check in the editor (S33).
+    Check(Check),
+    /// Offer the formats to export the selected heading to (S32 R1).
+    OfferExport,
+    /// Ask where the heading goes in this format.
+    Export(usize, exporting::Format),
+    /// Export to the file picked.
+    ExportTo(Box<exporting::Export>, PathBuf),
+    /// How it went; `None` when no file was picked.
+    Exported(Option<exporting::Exported>),
+    /// Open the folder of the file just exported (S32 R6).
+    ShowMade,
+    /// Pick pictures to put into the note (S31 R1).
+    InsertPicture,
+    /// The pictures picked.
+    PicturesPicked(Vec<PathBuf>),
+    /// A right click on this link or picture (S31 R5).
+    LinkMenu(String),
+    /// An item of an attached file's menu.
+    Attachment(String, AttachmentAction),
+    /// The pixels to copy.
+    PictureRead(Result<Arc<pictures::Pixels>, String>),
+    /// The text read from a picture (S31 R2).
+    TextRead(Result<String, String>),
+    /// A button of the panel with that text.
+    TextFound(TextFound),
+    /// The scaled Chinese font: percent, the font it goes with, its family.
+    CjkLoaded(u32, Font, Option<&'static str>),
     /// From the worker.
     Worker(Event),
     /// The system switched light/dark.
@@ -462,6 +521,12 @@ pub enum Message {
     CaptureTemplate(String),
     /// Capture: file the entry in this file instead.
     CaptureFile(String),
+    /// Capture: the heading the entry goes under (S28 R2).
+    CaptureUnder(capture_editor::Place),
+    /// Capture: typing in that field; emptied, nothing is chosen.
+    CaptureUnderText(String),
+    /// The pointer is over this part of a heading's row (S28 R3).
+    HoverPart(usize, drag::Part),
     /// Capture: answer prompt N.
     CaptureAnswer(usize, String),
     /// Capture: save.
@@ -518,11 +583,9 @@ impl App {
     ) -> (App, Task<Message>) {
         let (settings, problems) = Settings::from_all(&config);
         let forced = shot.as_ref().and_then(|p| p.mode);
-        let search_input = shot
-            .as_ref()
-            .and_then(|p| p.search.clone())
-            .unwrap_or_default();
-        let search_meaning = shot.as_ref().is_some_and(|p| p.meaning);
+        let (search_input, search_meaning) = shot.as_ref().map_or_else(Default::default, |p| {
+            (p.search.clone().unwrap_or_default(), p.meaning)
+        });
         let mut app = App {
             system: Mode::None,
             settings,
@@ -540,9 +603,7 @@ impl App {
             fonts: None,
             worker: None,
             vault_exists: open.is_some() || typed_folder_exists(DEFAULT_FOLDER),
-            vault_input: open
-                .as_ref()
-                .map_or_else(|| DEFAULT_FOLDER.into(), |o| o.root.display().to_string()),
+            vault_input: first_folder(open.as_ref()),
             pending: open,
             template,
             root: None,
@@ -591,6 +652,8 @@ impl App {
             refile: None,
             diagram: None,
             hover_heading: None,
+            placing: placing::Placing::default(),
+            pictures: pictures::Pictures::default(),
             hover_file: None,
             drag: None,
             log_resize: None,
@@ -604,6 +667,8 @@ impl App {
             follow_rename: None,
             window_size: None,
             script: None,
+            cjk: text_size::Scaled::default(),
+            clipboard: None,
         };
         if !problems.is_empty() {
             app.say(config_problem(&problems.join("; ")));
@@ -703,11 +768,13 @@ impl App {
     pub fn with_state(mut self, path: Option<PathBuf>) -> App {
         self.state = path.as_deref().map_or_else(State::default, State::load);
         self.state_path = path;
+        self.load_edited();
         if self.shot.as_ref().is_none_or(|p| p.agenda_scope.is_none()) {
             self.agenda_place.scope = self.state.agenda_scope;
         }
         self.agenda_place.timeline = !self.state.timeline_closed;
         self.agenda_place.months = !self.state.months_closed;
+        self.agenda_place.bars = self.state.agenda_bars;
         self
     }
 
@@ -760,8 +827,10 @@ impl App {
             query_prefix: semantic.query_prefix.clone().unwrap_or_default(),
             passage_prefix: semantic.passage_prefix.clone().unwrap_or_default(),
             installing: false,
+            installing_summary: false,
             summary_server: self.config.import.server.clone().unwrap_or_default(),
             summary_server_model: self.config.import.server_model.clone().unwrap_or_default(),
+            writing: settings_panel::WritingFields::new(&self.config.writing),
             zones: iced::widget::combo_box::State::new(agenda::prefs::zone_names()),
             tesseract: blossom_vault::convert::Tesseract::find().map(|t| t.languages()),
         }
@@ -788,6 +857,9 @@ impl App {
                 if let Some(p) = &mut self.settings_panel {
                     p.section = section;
                 }
+                if section == settings_panel::Section::Writing {
+                    return self.ask_ready();
+                }
                 return Task::none();
             }
             Setting::FontsListed(installed) => {
@@ -807,6 +879,7 @@ impl App {
                 return Task::none();
             }
             Setting::Import(m) => return self.on_import_setting(m),
+            Setting::Writing(m) => return self.on_writing_setting(m),
             m @ (Setting::DesktopEntry(_) | Setting::ClearSearches) => {
                 self.app_setting(&m);
                 return Task::none();
@@ -830,6 +903,7 @@ impl App {
             Setting::ReadSize(n) => new.read_size = n,
             Setting::EditorFont(f) => new.editor_font = f.0,
             Setting::EditorSize(n) => new.editor_size = n,
+            Setting::CjkSize(n) => new.cjk_size = n,
             Setting::Labels(l) => new.top_bar_labels = l,
             Setting::EmacsKeys(on) => new.emacs_keys = on,
             Setting::WeekStart(w) => new.agenda.week_start = w,
@@ -1054,11 +1128,61 @@ impl App {
                 }
                 return task;
             }
+            m @ (ImportSetting::Install
+            | ImportSetting::InstallFrom(_)
+            | ImportSetting::Installed(_)) => return self.on_summary_install(m, chosen),
             ImportSetting::OpenLink(url) => {
                 if let Err(e) = open_externally(url) {
                     self.say(format!("Couldn't open {url}: {e}"));
                 }
             }
+        }
+        Task::none()
+    }
+
+    /// Installing the summary model from a folder (S26 R2).
+    fn on_summary_install(
+        &mut self,
+        m: settings_panel::ImportSetting,
+        chosen: Option<blossom_semantic::SummaryModel>,
+    ) -> Task<Message> {
+        use settings_panel::ImportSetting;
+        match m {
+            ImportSetting::Install => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("The folder holding the summary model's files")
+                            .pick_folder()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    |p| Message::Setting(Setting::Import(ImportSetting::InstallFrom(p))),
+                );
+            }
+            ImportSetting::InstallFrom(from) => {
+                let data_dir = self.template.data_dir.clone().or_else(config::data_dir);
+                if let (Some(from), Some(model), Some(data_dir), Some(p)) =
+                    (from, chosen, data_dir, &mut self.settings_panel)
+                {
+                    p.installing_summary = true;
+                    return install_summary(model, from, data_dir);
+                }
+            }
+            ImportSetting::Installed(r) => {
+                if let Some(p) = &mut self.settings_panel {
+                    p.installing_summary = false;
+                }
+                match r {
+                    Ok(name) => {
+                        self.done(format!("Installed the {name} summary model"));
+                        // An import waiting for it goes on.
+                        return self.summary_model_ready(None);
+                    }
+                    Err(e) => self.say(format!("Couldn't install the summary model: {e}")),
+                }
+            }
+            _ => {}
         }
         Task::none()
     }
@@ -1351,6 +1475,7 @@ impl App {
                 vault_open: self.root.is_some(),
                 searches: self.state.searches.len(),
             },
+            writing: settings_panel::WritingFields::new(&self.config.writing),
             import: {
                 let import = &self.config.import;
                 let summary = settings_panel::SummaryChoice::from_config(import.summary.as_deref())
@@ -1460,7 +1585,12 @@ impl App {
             self.send_agenda();
         }
         let p = self.agenda_place;
-        if p.scope != before.scope || p.timeline != before.timeline || p.months != before.months {
+        let kept = matches!(m, agenda::AgendaMsg::BarsDone)
+            || p.scope != before.scope
+            || p.timeline != before.timeline
+            || p.months != before.months;
+        if kept {
+            self.state.agenda_bars = p.bars;
             self.state.agenda_scope = p.scope;
             self.state.timeline_closed = !p.timeline;
             self.state.months_closed = !p.months;
@@ -1851,7 +1981,7 @@ impl App {
         }
         let task = self.update_inner(message);
         self.request_pictures();
-        task
+        Task::batch([task, self.cjk_font()])
     }
 
     fn request_pictures(&mut self) {
@@ -1905,6 +2035,7 @@ impl App {
                 if let Some(f) = &mut self.file {
                     f.editor = None;
                     f.selected = sel;
+                    f.picked = None;
                     f.refresh_blocks();
                     f.fill_inputs();
                 }
@@ -1923,6 +2054,7 @@ impl App {
             }
             Message::EditorAction(action) => self.editor_action(action),
             Message::EditorCommand(Command::Enter) => self.enter(),
+            Message::EditorCommand(Command::Indent(deeper)) => self.indent(deeper),
             Message::EditorCommand(c @ (Command::Kill(_) | Command::Yank)) => self.kill_or_yank(c),
             Message::EditorCommand(Command::Paste) => return paste(),
             Message::EditorCommand(Command::Undo) | Message::Undo => self.undo(false),
@@ -2010,29 +2142,11 @@ impl App {
                 }
             }
             Message::OpenCapture => return self.open_capture(),
-            Message::CaptureTemplate(label) => {
-                let templates = &self.template.templates;
-                if let Some(p) = &mut self.capture
-                    && let Some(i) = templates
-                        .iter()
-                        .position(|t| capture_editor::template_label(t) == label)
-                {
-                    p.choose(templates, i);
-                }
-            }
-            Message::CaptureFile(file) => {
-                if let Some(p) = &mut self.capture {
-                    p.file = file;
-                }
-            }
-            Message::CaptureAnswer(i, v) => {
-                if let Some(p) = &mut self.capture {
-                    if let Some(a) = p.answers.get_mut(i) {
-                        *a = v;
-                    }
-                    p.expand(&self.template.templates);
-                }
-            }
+            m @ (Message::CaptureTemplate(_)
+            | Message::CaptureFile(_)
+            | Message::CaptureUnder(_)
+            | Message::CaptureUnderText(_)
+            | Message::CaptureAnswer(..)) => self.capture_header(m),
             Message::CaptureSave => self.save_capture(),
             Message::CaptureCancel => return self.cancel_capture(true),
             Message::StartRefile => return self.start_refile(),
@@ -2053,7 +2167,7 @@ impl App {
                 }
             }
             Message::RefileCancel => self.refile = None,
-            Message::HoverHeading(i, inside) => drag::hover(&mut self.hover_heading, i, inside),
+            m @ (Message::HoverHeading(..) | Message::HoverPart(..)) => self.hover_row(&m),
             Message::HoverFile(path, inside) => drag::hover(&mut self.hover_file, path, inside),
             Message::Pointer(p) => self.on_pointer(p),
             Message::Archive => {
@@ -2148,7 +2262,7 @@ impl App {
                     self.awaiting = Awaiting::Nothing;
                 }
             }
-            _ => {}
+            other => return self.note_message(other),
         }
         Task::none()
     }
@@ -2371,6 +2485,7 @@ impl App {
                     .file
                     .as_ref()
                     .is_some_and(|f| f.path == path && f.doc.is_none());
+                self.saw(&path, &doc, Some(rev));
                 self.on_disk(path.clone(), Some((doc, rev)));
                 self.select_pending(&path);
                 if was_loading
@@ -2385,15 +2500,7 @@ impl App {
                 path,
                 text,
                 revision,
-            } => {
-                if let Some(ds) = self.disk.get_mut(&path) {
-                    ds.base = Some(revision);
-                    ds.base_text = text;
-                    if !ds.dirty() && self.file.as_ref().is_none_or(|f| f.path != path) {
-                        self.disk.remove(&path);
-                    }
-                }
-            }
+            } => self.on_saved(&path, text, revision),
             Event::Stale { path, disk } => self.on_disk(path, disk),
             Event::Flushed => {
                 self.flushes = self.flushes.saturating_sub(1);
@@ -2482,9 +2589,7 @@ impl App {
                 }
             }
             Event::Targets(t) => {
-                if let Some(r) = &mut self.refile {
-                    r.targets = Some(t);
-                }
+                self.listed(t);
             }
             Event::Done(out) => {
                 let mut task = Task::none();
@@ -2668,6 +2773,7 @@ impl App {
             })
         {
             f.selected = sel;
+            f.picked = None;
             f.refresh_blocks();
             f.fill_inputs();
         }
@@ -2686,6 +2792,7 @@ impl App {
         {
             f.editor = None;
             f.selected = sel;
+            f.picked = None;
             f.refresh_blocks();
             f.fill_inputs();
             return;
@@ -2698,6 +2805,7 @@ impl App {
     fn run(&mut self, op: Op) {
         let paths: Vec<&str> = match &op {
             Op::Complete(h, _) | Op::Archive(h) => vec![h.path.as_str()],
+            Op::Reorder { heading, .. } => vec![heading.path.as_str()],
             Op::Refile { heading, file, .. } => vec![heading.path.as_str(), file.as_str()],
             Op::Capture { file, .. } | Op::CreateFile { file, .. } | Op::TrashFile(file) => {
                 vec![file.as_str()]
@@ -2727,18 +2835,6 @@ impl App {
     }
 
     /// Heading `i` of the open file.
-    /// The heading of the open file a release now drops `d` under (S13
-    /// R10): over a heading that isn't `d`'s own or in its subtree, and not
-    /// over a file (a file wins).
-    fn drop_under(&self, d: &Drag) -> Option<HeadingRef> {
-        if self.hover_file.is_some() {
-            return None;
-        }
-        let f = self.file.as_ref().filter(|f| f.path == d.heading.path)?;
-        let own = f.doc.as_ref()?.descendants(d.heading.index);
-        self.heading_ref(d.under(self.hover_heading, &own)?)
-    }
-
     fn heading_ref(&self, i: usize) -> Option<HeadingRef> {
         let f = self.file.as_ref()?;
         let h = f.doc.as_ref()?.heading(i)?;
@@ -3253,7 +3349,10 @@ impl App {
             (Some(i), _) => menu::Target::Heading(i),
             (None, Some(path)) => menu::Target::File(path.clone()),
             (None, None) => {
-                self.menu = None;
+                match &mut self.menu {
+                    Some(m) if m.fresh => m.fresh = false,
+                    menu => *menu = None,
+                }
                 return;
             }
         };
@@ -3282,64 +3381,82 @@ impl App {
             at,
             pick: None,
             hovered: false,
+            fresh: false,
         });
+    }
+
+    /// A heading's menu.
+    fn heading_items(&self, i: usize) -> Vec<menu::Item> {
+        use menu::{HeadingAction, Item};
+        let doc = self.file.as_ref().and_then(|f| f.doc.as_ref());
+        let h = doc.and_then(|d| d.heading(i));
+        let done = h
+            .and_then(|h| h.keyword.as_deref())
+            .is_some_and(|k| doc.is_some_and(|d| d.keywords().is_done(k)));
+        let has_keyword = h.is_some_and(|h| h.keyword.is_some());
+        let act = |a| Some(Message::HeadingAction(i, a));
+        let mut items = vec![
+            Item {
+                label: "Edit",
+                message: act(HeadingAction::Edit),
+                danger: false,
+                hint: format!("Edit this heading's text ({})", keys::AppKey::Edit.hint()),
+            },
+            Item {
+                label: "Add subheading",
+                message: act(HeadingAction::AddInside),
+                danger: false,
+                hint: "Write a new heading inside this one, after the others there".into(),
+            },
+            Item {
+                label: "Move to…",
+                message: act(HeadingAction::Move),
+                danger: false,
+                hint: "Move it, with everything under it, to another file or heading".into(),
+            },
+        ];
+        if has_keyword {
+            items.push(Item {
+                label: if done { "Mark not done" } else { "Mark done" },
+                message: act(HeadingAction::ToggleDone),
+                danger: false,
+                hint: if done {
+                    "Set it back to the first open keyword".into()
+                } else {
+                    "Set it to done (repeating items move to their next date)".into()
+                },
+            });
+        }
+        items.push(Item {
+            label: "Export…",
+            message: act(HeadingAction::Export),
+            danger: false,
+            hint: "Save it, with everything under it, as a PDF or Markdown file".into(),
+        });
+        items.push(Item {
+            label: "Archive",
+            message: act(HeadingAction::Archive),
+            danger: false,
+            hint: "Move it to the archive file (Undo brings it back)".into(),
+        });
+        items.push(Item {
+            label: "Delete",
+            message: act(HeadingAction::Delete),
+            danger: true,
+            hint: "Delete it with everything under it (Undo brings it back)".into(),
+        });
+        items
     }
 
     /// The items of a menu for `target`, greyed out with a reason when
     /// they can't be used now (S19 R1, R2, R6).
     fn menu_items(&self, target: &menu::Target) -> Vec<menu::Item> {
-        use menu::{FileAction, HeadingAction, Item};
+        use menu::{FileAction, Item};
         match target {
-            menu::Target::Heading(i) => {
-                let i = *i;
-                let doc = self.file.as_ref().and_then(|f| f.doc.as_ref());
-                let h = doc.and_then(|d| d.heading(i));
-                let done = h
-                    .and_then(|h| h.keyword.as_deref())
-                    .is_some_and(|k| doc.is_some_and(|d| d.keywords().is_done(k)));
-                let has_keyword = h.is_some_and(|h| h.keyword.is_some());
-                let act = |a| Some(Message::HeadingAction(i, a));
-                let mut items = vec![
-                    Item {
-                        label: "Edit",
-                        message: act(HeadingAction::Edit),
-                        danger: false,
-                        hint: format!("Edit this heading's text ({})", keys::AppKey::Edit.hint()),
-                    },
-                    Item {
-                        label: "Move to…",
-                        message: act(HeadingAction::Move),
-                        danger: false,
-                        hint: "Move it, with everything under it, to another file or heading"
-                            .into(),
-                    },
-                ];
-                if has_keyword {
-                    items.push(Item {
-                        label: if done { "Mark not done" } else { "Mark done" },
-                        message: act(HeadingAction::ToggleDone),
-                        danger: false,
-                        hint: if done {
-                            "Set it back to the first open keyword".into()
-                        } else {
-                            "Set it to done (repeating items move to their next date)".into()
-                        },
-                    });
-                }
-                items.push(Item {
-                    label: "Archive",
-                    message: act(HeadingAction::Archive),
-                    danger: false,
-                    hint: "Move it to the archive file (Undo brings it back)".into(),
-                });
-                items.push(Item {
-                    label: "Delete",
-                    message: act(HeadingAction::Delete),
-                    danger: true,
-                    hint: "Delete it with everything under it (Undo brings it back)".into(),
-                });
-                items
-            }
+            menu::Target::Heading(i) => self.heading_items(*i),
+            menu::Target::Text => self.text_items(),
+            menu::Target::Attachment(path) => self.attachment_items(path),
+            menu::Target::Export(i) => Self::export_items(*i),
             menu::Target::File(path) => {
                 let busy = self.disk.get(path).and_then(|d| {
                     if d.conflict.is_some() {
@@ -3457,6 +3574,8 @@ impl App {
                         if self.file.as_ref().is_some_and(|f| f.path == r.from) {
                             self.follow_rename = Some(to.clone());
                         }
+                        // The new name keeps the text size and order (S30 R2).
+                        self.keep_for(&r.from, &to);
                         self.run(Op::RenameFile { from: r.from, to });
                     }
                 }
@@ -3472,7 +3591,9 @@ impl App {
         let _ = self.update_inner(Message::Select(Selected::Heading(i)));
         match a {
             HeadingAction::Edit => return self.start_editing(),
+            HeadingAction::AddInside => return self.add_subheading(i),
             HeadingAction::Move => return self.start_refile(),
+            HeadingAction::Export => self.offer_export(i),
             HeadingAction::Archive => {
                 if let Some(h) = self.selected_ref() {
                     self.run(Op::Archive(h));
@@ -3535,14 +3656,8 @@ impl App {
                 return iced::widget::operation::focus(RENAME_INPUT);
             }
             FileAction::Show => {
-                let folder = self.root.as_ref().map(|r| {
-                    let full = r.join(&path);
-                    full.parent().map_or_else(|| r.clone(), Path::to_path_buf)
-                });
-                if let Some(folder) = folder
-                    && let Err(e) = open_externally(&folder.display().to_string())
-                {
-                    self.say(format!("Couldn't open the file manager: {e}"));
+                if let Some(full) = self.root.as_ref().map(|r| r.join(&path)) {
+                    self.show_in_folder(&full);
                 }
             }
             FileAction::Trash => self.run(Op::TrashFile(path)),
@@ -3552,6 +3667,9 @@ impl App {
 
     /// Dragging a heading onto a sidebar file (S13 R6–R9).
     fn on_pointer(&mut self, p: Pointer) {
+        if matches!(p, Pointer::Released) {
+            self.pick_done();
+        }
         match p {
             Pointer::RightPressed => self.open_menu_here(),
             Pointer::Pressed if self.menu.as_ref().is_some_and(|m| !m.hovered) => {
@@ -3594,13 +3712,8 @@ impl App {
                         file,
                         under: None,
                     });
-                } else if let Some(under) = self.drop_under(&d) {
-                    let file = d.heading.path.clone();
-                    self.run(Op::Refile {
-                        heading: d.heading,
-                        file,
-                        under: Some(under),
-                    });
+                } else if let Some((to, part)) = self.drop_at(&d) {
+                    self.drop_heading(d, to, part);
                 }
             }
         }
@@ -3617,7 +3730,13 @@ impl App {
         }
         let now = chrono::Local::now().naive_local();
         let open = self.file.as_ref().map(|f| f.path.as_str());
-        self.capture = Some(CaptureEditor::new(&self.template.templates, 0, now, open));
+        let mut capture = CaptureEditor::new(&self.template.templates, 0, now, open);
+        capture.offer(&self.placing.targets);
+        self.capture = Some(capture);
+        // The list from last time is shown until this one comes.
+        if let Some(w) = &self.worker {
+            w.send(Request::Targets);
+        }
         self.awaiting = Awaiting::Nothing;
         iced::widget::operation::focus(capture_editor::EDITOR)
     }
@@ -3628,6 +3747,7 @@ impl App {
             Command::Done => return self.cancel_capture(false),
             Command::Save => self.save_capture(),
             Command::Enter => self.enter(),
+            Command::Indent(deeper) => self.indent(deeper),
             Command::Kill(_) | Command::Yank => self.kill_or_yank(command),
             // The entry isn't in a file yet, so there is nothing to attach
             // an image to: text only.
@@ -3680,15 +3800,7 @@ impl App {
             }
             Message::DropChoose(true) => {
                 let files = std::mem::take(&mut self.imports.dropped);
-                if let Some(f) = self.file.as_ref().filter(|f| f.doc.is_some() && !f.missing) {
-                    let file = f.path.clone();
-                    for source in files {
-                        self.send(Request::AttachFile {
-                            file: file.clone(),
-                            source,
-                        });
-                    }
-                }
+                self.attach_files(files);
             }
             Message::DropChoose(false) => {
                 let files = std::mem::take(&mut self.imports.dropped);
@@ -3759,6 +3871,12 @@ impl App {
         // template says (R10).
         let target = if p.import.is_some() && !p.import_template {
             blossom_core::capture::Target::Bottom
+        } else if let Some(place) = &p.under {
+            blossom_core::capture::Target::Heading {
+                id: None,
+                path: vec![place.0.clone()],
+                first: false,
+            }
         } else {
             t.target.clone()
         };
@@ -3784,6 +3902,18 @@ impl App {
             targets: None,
         });
         iced::widget::operation::focus(panels::REFILE_INPUT)
+    }
+
+    /// A save of `text` to `path` was written.
+    fn on_saved(&mut self, path: &str, text: Arc<String>, revision: Revision) {
+        self.saw_saved(path, &text);
+        if let Some(ds) = self.disk.get_mut(path) {
+            ds.base = Some(revision);
+            ds.base_text = text;
+            if !ds.dirty() && self.file.as_ref().is_none_or(|f| f.path != path) {
+                self.disk.remove(path);
+            }
+        }
     }
 
     /// A disk version of `path` (or its absence) arrived: from loading,
@@ -3974,9 +4104,7 @@ impl App {
         if let (Some(ed), Some(range)) = (f.editor.as_mut(), d.section_range(i)) {
             // Clamped: the edit may have shortened the cursor's line, and a
             // cursor past the end panics in cosmic-text (S24 R1).
-            let cursor = ed.content.cursor();
-            *ed = SectionEditor::new(&d, range);
-            ed.content.move_to(clamp_cursor(&ed.content, cursor));
+            ed.reload(&d, range, ed.content.cursor());
         }
         f.change(before, d, Group::Single);
         f.fill_inputs();
@@ -4343,6 +4471,7 @@ impl App {
             level,
             &self.code_languages,
             self.state.code_language.as_ref(),
+            self.capture.is_none(),
         )
     }
 
@@ -4352,6 +4481,11 @@ impl App {
             editor::enter(c);
             true
         });
+    }
+
+    /// Tab and Shift+Tab: the lines move a level in or out (S26 R3).
+    fn indent(&mut self, deeper: bool) {
+        self.edit_text(Group::Single, |c, _| crate::format::indent(c, deeper));
     }
 
     /// An Emacs kill (the text goes to the kill ring; kills in a row add
@@ -4387,6 +4521,7 @@ impl App {
         let mut d = (**doc).clone();
         d.replace_range(range.clone(), &new);
         ed.range = range.start..range.start + new.len();
+        ed.writing.sync(&ed.content.text());
         f.change(before, d, group);
         self.save_open();
     }
@@ -4536,6 +4671,35 @@ impl App {
         Some(Task::none())
     }
 
+    /// Esc closes what is open, the topmost first.
+    fn escape_key(&mut self) -> Option<Task<Message>> {
+        if self.settings_panel.take().is_some()
+            || self.new_file.take().is_some()
+            || self.close_read()
+        {
+            return Some(Task::none());
+        }
+        if self.view == View::Agenda && self.agenda_place.menu {
+            self.agenda_place.menu = false;
+            return Some(Task::none());
+        }
+        // The card first, then the highlight.
+        if self.view == View::Agenda && self.agenda_place.card {
+            self.agenda_place.card = false;
+            return Some(Task::none());
+        }
+        if self.view == View::Agenda && self.agenda_place.focus.take().is_some() {
+            return Some(Task::none());
+        }
+        if self.refile.take().is_some() {
+            return Some(Task::none());
+        }
+        if self.capture.is_some() {
+            return Some(self.cancel_capture(false));
+        }
+        None
+    }
+
     fn on_key(&mut self, event: &keyboard::Event) -> Task<Message> {
         let keyboard::Event::KeyPressed {
             key,
@@ -4587,30 +4751,15 @@ impl App {
             }
             return Task::none();
         }
-        if matches!(key, Key::Named(keyboard::key::Named::Escape)) {
-            if self.settings_panel.take().is_some() || self.new_file.take().is_some() {
-                return Task::none();
-            }
-            if self.view == View::Agenda && self.agenda_place.menu {
-                self.agenda_place.menu = false;
-                return Task::none();
-            }
-            // The card first, then the highlight.
-            if self.view == View::Agenda && self.agenda_place.card {
-                self.agenda_place.card = false;
-                return Task::none();
-            }
-            if self.view == View::Agenda && self.agenda_place.focus.take().is_some() {
-                return Task::none();
-            }
-            if self.refile.take().is_some() {
-                return Task::none();
-            }
-            if self.capture.is_some() {
-                return self.cancel_capture(false);
-            }
+        if matches!(key, Key::Named(keyboard::key::Named::Escape))
+            && let Some(task) = self.escape_key()
+        {
+            return task;
         }
         if let Some(task) = self.agenda_key(key, *modifiers) {
+            return task;
+        }
+        if let Some(task) = self.text_key(key, *physical_key, *modifiers) {
             return task;
         }
         let editing = self.file.as_ref().is_some_and(|f| f.editor.is_some());
@@ -4693,6 +4842,7 @@ impl App {
                 Some("status") => Sort::Status,
                 Some("deadline") => Sort::Deadline,
                 Some("scheduled") => Sort::Scheduled,
+                Some("edited") => Sort::Edited,
                 _ => Sort::File,
             };
             if self.heading_sort() != sort {
@@ -4789,7 +4939,7 @@ impl App {
                 return;
             }
         }
-        self.say(format!("Opening links like {target} is not supported yet"));
+        self.open_attached(target);
     }
 
     /// The whole window.
@@ -4807,7 +4957,45 @@ impl App {
         if let Some(r) = &self.refile {
             return Some(panels::refile_view(r));
         }
-        None
+        self.read_view()
+    }
+
+    fn capture_view<'a>(&'a self, c: &'a CaptureEditor) -> Element<'a, Message> {
+        let keywords = self
+            .file
+            .as_ref()
+            .and_then(|f| f.doc.as_ref())
+            .map_or_else(|| self.template.keywords.clone(), |d| d.keywords().clone());
+        let mut files: Vec<String> = self.files.iter().map(|f| f.path.clone()).collect();
+        let inbox = self.config.inbox();
+        if !files.contains(&inbox) {
+            files.insert(0, inbox);
+        }
+        // The entry's first heading gets the metadata panel (S14 R5).
+        let entry = Document::parse(c.entry(), self.template.keywords.clone());
+        let panel = entry.heading(0).map(|h| {
+            meta::view(&meta::Panel {
+                heading: h.clone(),
+                keywords: keywords.all().map(String::from).collect(),
+                inputs: &c.inputs,
+                tags: &self.tags,
+                week_start: self.settings.agenda.week_start.weekday(),
+                today: self.today,
+            })
+        });
+        self.beside_sidebar(capture_editor::view(
+            c,
+            &self.template.templates,
+            &files,
+            &keywords,
+            &capture_editor::Look {
+                settings: &self.settings,
+                size: self.editor_size(Some(&c.file)),
+                cjk: self.cjk_family(),
+            },
+            panel,
+            self.format_toolbar(crate::format::cursor_level(&c.content)),
+        ))
     }
 
     fn body(&self) -> Element<'_, Message> {
@@ -4822,37 +5010,7 @@ impl App {
         } else if let Some(panel) = self.panel() {
             self.beside_sidebar(container(panel).center(Fill))
         } else if let Some(c) = &self.capture {
-            let keywords = self
-                .file
-                .as_ref()
-                .and_then(|f| f.doc.as_ref())
-                .map_or_else(|| self.template.keywords.clone(), |d| d.keywords().clone());
-            let mut files: Vec<String> = self.files.iter().map(|f| f.path.clone()).collect();
-            let inbox = self.config.inbox();
-            if !files.contains(&inbox) {
-                files.insert(0, inbox);
-            }
-            // The entry's first heading gets the metadata panel (S14 R5).
-            let entry = Document::parse(c.entry(), self.template.keywords.clone());
-            let panel = entry.heading(0).map(|h| {
-                meta::view(&meta::Panel {
-                    heading: h.clone(),
-                    keywords: keywords.all().map(String::from).collect(),
-                    inputs: &c.inputs,
-                    tags: &self.tags,
-                    week_start: self.settings.agenda.week_start.weekday(),
-                    today: self.today,
-                })
-            });
-            self.beside_sidebar(capture_editor::view(
-                c,
-                &self.template.templates,
-                &files,
-                &keywords,
-                &self.settings,
-                panel,
-                self.format_toolbar(crate::format::cursor_level(&c.content)),
-            ))
+            self.capture_view(c)
         } else if self.view == View::Search {
             // The results take the headings list's place; the reading pane
             // shows the one clicked (S16 R5).
@@ -4962,8 +5120,10 @@ impl App {
         {
             Some((d, at)) => container(
                 container(
-                    text(match self.drop_under(d) {
-                        Some(t) => format!("{} → under {}", d.heading.title, t.title),
+                    text(match self.drop_at(d) {
+                        Some((t, part)) => {
+                            format!("{} → {} {}", d.heading.title, part.word(), t.title)
+                        }
                         None => d.heading.title.clone(),
                     })
                     .size(13),
@@ -5018,6 +5178,14 @@ impl App {
                         .on_press(Message::UndoOp)
                         .padding([1, 10]),
                     "Undo this action",
+                ));
+            }
+            if self.log.made().is_some() {
+                line = line.push(with_hint(
+                    button(text("Show in folder").size(12))
+                        .on_press(Message::ShowMade)
+                        .padding([1, 10]),
+                    "Open the folder the file is in",
                 ));
             }
         } else {
@@ -5476,11 +5644,6 @@ impl App {
         }
         // The outline keeps the app's font; the chosen fonts are the note's.
         let ink = self.ink().ui();
-        let drop_under = self
-            .drag
-            .as_ref()
-            .and_then(|d| self.drop_under(d))
-            .map(|h| h.index);
         // File order is the tree; a sort or a filter makes it flat, each
         // heading with its path (S21 R5).
         let sort = self.heading_sort();
@@ -5508,27 +5671,7 @@ impl App {
                 line
             };
             let selected = f.selected == Selected::Heading(i);
-            let drop_here = drop_under == Some(i);
-            items.push(
-                mouse_area(row![
-                    space::horizontal().width(depth_width(depth)),
-                    toggle,
-                    button(line)
-                        .on_press(Message::Select(Selected::Heading(i)))
-                        .width(Fill)
-                        .padding([4, 6])
-                        .style(move |theme, status| {
-                            if drop_here {
-                                style::drop_target(theme, status)
-                            } else {
-                                style::row(selected)(theme, status)
-                            }
-                        }),
-                ])
-                .on_enter(Message::HoverHeading(i, true))
-                .on_exit(Message::HoverHeading(i, false))
-                .into(),
-            );
+            items.push(self.outline_row(i, depth, toggle, line, selected));
         }
         column![
             row![
@@ -5563,7 +5706,12 @@ impl App {
         in_progress: &[String],
     ) -> Vec<(usize, usize, Element<'_, Message>)> {
         if crate::headings::flat(sort, &self.arranging.filter) {
-            crate::headings::list(doc, sort, &self.arranging.filter, in_progress)
+            let edited = if sort == crate::headings::Sort::Edited {
+                self.edit_times(doc)
+            } else {
+                Vec::new()
+            };
+            crate::headings::list(doc, sort, &self.arranging.filter, in_progress, &edited)
                 .into_iter()
                 .map(|i| (i, 0, space::horizontal().width(0).into()))
                 .collect()
@@ -5610,6 +5758,7 @@ impl App {
             return placeholder("");
         };
         let mut parts: Vec<Element<'_, Message>> = Vec::new();
+        let mut body: Vec<Element<'_, Message>> = Vec::new();
         if let Some(banner) = self.drop_banner() {
             parts.push(banner);
         }
@@ -5629,21 +5778,23 @@ impl App {
             check: Message::ToggleCheckbox,
             image: Message::ImageAction,
             copy: Message::CopyText,
+            pick: Message::Pick,
+            menu: Message::LinkMenu,
         };
+        // The head stays in place; only the text scrolls (S26 R1).
         match (f.selected, heading) {
             (Selected::Heading(i), Some(h)) => {
                 let title = f.titles.get(i).map_or(&[][..], Vec::as_slice);
                 parts.push(heading_toolbar(f));
-                parts.push(read::sized(title, ink.size * 8 / 5, ink, Message::Link));
+                parts.push(self.title_row(title, ink));
                 parts.push(self.metadata(h, doc));
                 let chips = reader_chips(h, doc, self.today);
                 if !chips.is_empty() {
                     parts.push(row(chips).spacing(6).wrap().into());
                 }
                 if !h.properties.is_empty() {
-                    parts.push(properties(h));
+                    body.push(properties(h));
                 }
-                parts.push(rule::horizontal(1).into());
             }
             (Selected::Heading(_), None) | (Selected::Nothing, _) => {
                 return placeholder("Select a heading to read it");
@@ -5654,7 +5805,9 @@ impl App {
                         .size(22)
                         .font(bold())
                         .width(Fill),
+                    self.size_buttons(false),
                     history_buttons(f),
+                    picture_action(),
                     edit_action()
                 ]
                 .spacing(6)
@@ -5662,7 +5815,7 @@ impl App {
             ),
         }
         if f.blocks.is_empty() {
-            parts.push(
+            body.push(
                 text(match f.selected {
                     Selected::Heading(_) => "No text under this heading",
                     _ => "Nothing here yet. Choose Edit to write.",
@@ -5672,16 +5825,26 @@ impl App {
                 .into(),
             );
         } else {
-            parts.push(read::blocks(&f.blocks, ink, actions, &f.pictures));
+            body.push(read::blocks(&f.blocks, ink, actions, &f.pictures, f.picked));
         }
-        scrollable(
+        column![
             Column::with_children(parts)
                 .spacing(12)
-                .padding([20, 28])
+                .padding(iced::Padding::from([0, 28]).top(20).bottom(12))
                 .max_width(820),
-        )
-        .height(Fill)
-        .width(Fill)
+            rule::horizontal(1),
+            crate::select::right_click(
+                scrollable(
+                    Column::with_children(body)
+                        .spacing(12)
+                        .padding(iced::Padding::from([0, 28]).top(12).bottom(20))
+                        .max_width(820),
+                )
+                .height(Fill)
+                .width(Fill),
+                Message::TextMenu,
+            ),
+        ]
         .into()
     }
 
@@ -5704,11 +5867,20 @@ impl App {
                 .size(13)
                 .style(dim)
                 .width(Fill),
-                text("Esc to finish").size(12).style(dim),
+                self.size_buttons(true),
                 history_buttons(f),
-                button(text("Done").size(13))
-                    .on_press(Message::StopEditing)
-                    .padding([3, 10]),
+                icon_action(
+                    &icons::CHECK,
+                    "Check",
+                    "Check spelling and style of this text, or of the part selected".into(),
+                    Some(Message::Check(Check::Start)),
+                ),
+                with_hint(
+                    button(text("Done").size(13))
+                        .on_press(Message::StopEditing)
+                        .padding([3, 10]),
+                    "Finish editing (Esc)",
+                ),
             ]
             .spacing(10)
             .align_y(iced::Center)
@@ -5718,33 +5890,57 @@ impl App {
             parts.push(self.metadata(h, doc));
         }
         parts.push(self.format_toolbar(crate::format::cursor_level(&ed.content)));
-        let ink = self.ink();
-        parts.push(
-            text_editor(&ed.content)
-                .id(EDITOR_ID)
-                .on_action(Message::EditorAction)
-                .highlight_with::<editor::Org>(
-                    editor::Settings {
-                        keywords: doc.keywords().clone(),
-                        family: ink.code.family,
-                    },
-                    editor::format,
-                )
-                .key_binding(editor::bindings(
-                    Message::EditorCommand,
-                    self.settings.emacs_keys,
-                ))
-                .font(ink.code)
-                .size(self.settings.editor_size)
-                .padding(12)
-                .height(Fill)
-                .style(style::editor)
-                .into(),
-        );
+        parts.push(if ed.writing.open {
+            // Beside the text when there is room, else under it.
+            iced::widget::responsive(move |size| {
+                let (text, list) = (self.text_area(ed, doc), self.check_list(ed));
+                if size.width >= 760.0 {
+                    row![text, container(list).width(320)].spacing(10).into()
+                } else {
+                    column![
+                        container(text).height(iced::Length::FillPortion(1)),
+                        container(list).height(iced::Length::FillPortion(1)),
+                    ]
+                    .spacing(10)
+                    .into()
+                }
+            })
+            .into()
+        } else {
+            self.text_area(ed, doc)
+        });
         Column::with_children(parts)
             .spacing(10)
             .padding([16, 20])
             .height(Fill)
+            .into()
+    }
+
+    /// The editor's text.
+    fn text_area<'a>(&'a self, ed: &'a SectionEditor, doc: &Document) -> Element<'a, Message> {
+        let ink = self.ink();
+        text_editor(&ed.content)
+            .id(EDITOR_ID)
+            .on_action(Message::EditorAction)
+            .highlight_with::<editor::Org>(
+                editor::Settings {
+                    keywords: doc.keywords().clone(),
+                    family: ink.code.family,
+                    cjk: self.cjk_family(),
+                    findings: ed.writing.marks(),
+                },
+                editor::format,
+            )
+            .key_binding(editor::bindings(
+                Message::EditorCommand,
+                self.settings.emacs_keys,
+            ))
+            .font(ink.code)
+            .size(self.editor_size(None))
+            .line_height(editor::line_height(&ed.content, self.settings.cjk_size))
+            .padding(12)
+            .height(Fill)
+            .style(style::editor)
             .into()
     }
 
@@ -5797,16 +5993,19 @@ impl App {
     }
 
     fn ink(&self) -> Ink {
-        Ink::of(&style::theme(self.colours(), self.mode()), &self.settings)
+        Ink {
+            size: self.read_size(),
+            ..Ink::of(&style::theme(self.colours(), self.mode()), &self.settings)
+        }
     }
 }
 
 /// The read view's buttons for a heading: icons with their names under
 /// them and a hint each (S14 R2, R3).
 fn heading_toolbar<'a>(f: &OpenFile) -> Element<'a, Message> {
-    row![
-        history_buttons(f),
-        space::horizontal().width(Fill),
+    // In a narrow window these take two rows rather than losing the last.
+    let actions = row![
+        picture_action(),
         icon_action(
             &icons::DIAGRAM,
             "Diagram…",
@@ -5821,6 +6020,12 @@ fn heading_toolbar<'a>(f: &OpenFile) -> Element<'a, Message> {
             Some(Message::StartRefile),
         ),
         icon_action(
+            &icons::EXPORT,
+            "Export…",
+            "Save this heading and everything under it as a PDF or Markdown file".into(),
+            Some(Message::OfferExport),
+        ),
+        icon_action(
             &icons::ARCHIVE,
             "Archive",
             "Move this heading to the archive file (Undo brings it back)".into(),
@@ -5830,7 +6035,11 @@ fn heading_toolbar<'a>(f: &OpenFile) -> Element<'a, Message> {
     ]
     .spacing(4)
     .align_y(iced::Center)
-    .into()
+    .wrap()
+    .align_x(iced::alignment::Horizontal::Right);
+    row![history_buttons(f), container(actions).align_right(Fill)]
+        .spacing(4)
+        .into()
 }
 
 /// A toolbar button: `face` with `label` under it and `hint` on hover, at
@@ -5915,6 +6124,16 @@ fn edit_action<'a>() -> Element<'a, Message> {
         format!("Edit this heading's text ({key})"),
         Some(Message::StartEditing),
         true,
+    )
+}
+
+/// Picks pictures to put into the note (S31 R1).
+fn picture_action<'a>() -> Element<'a, Message> {
+    icon_action(
+        &icons::PICTURE,
+        "Picture…",
+        PICTURE_HINT.into(),
+        Some(Message::InsertPicture),
     )
 }
 
@@ -6096,6 +6315,29 @@ fn install_model(_: blossom_semantic::Model, _: PathBuf, _: PathBuf) -> Task<Mes
     Task::none()
 }
 
+/// Checks and copies a summary model's files from `from` (S26 R2), off
+/// the window's thread.
+#[cfg(feature = "builtin-model")]
+fn install_summary(
+    model: blossom_semantic::SummaryModel,
+    from: PathBuf,
+    data_dir: PathBuf,
+) -> Task<Message> {
+    Task::perform(
+        async move {
+            blossom_semantic::install_summary_from(model, &from, &data_dir)
+                .map(|()| model.display_name().to_string())
+                .map_err(|e| e.to_string())
+        },
+        |r| Message::Setting(Setting::Import(settings_panel::ImportSetting::Installed(r))),
+    )
+}
+
+#[cfg(not(feature = "builtin-model"))]
+fn install_summary(_: blossom_semantic::SummaryModel, _: PathBuf, _: PathBuf) -> Task<Message> {
+    Task::none()
+}
+
 /// The walkthrough's next step after `d`.
 fn script_after(d: Duration) -> Task<Message> {
     Task::perform(async move { std::thread::sleep(d) }, |()| {
@@ -6239,6 +6481,12 @@ fn watch_config(path: PathBuf) -> Subscription<Message> {
             },
         )
     })
+}
+
+/// The folder the welcome screen suggests: the one being opened, else
+/// the default.
+fn first_folder(open: Option<&OpenVault>) -> String {
+    open.map_or_else(|| DEFAULT_FOLDER.into(), |o| o.root.display().to_string())
 }
 
 /// Whether the welcome screen's typed path is an existing folder. An empty
@@ -6973,6 +7221,11 @@ mod tests {
         // S06 R9: the month strip folds too, and is remembered.
         let _ = a.update(Message::Agenda(AgendaMsg::ToggleMonths));
         let _ = a.view();
+        // S29 R3: so is the dragged border.
+        let _ = a.update(Message::Agenda(AgendaMsg::Bars(Some(90.0))));
+        assert_eq!(State::load(&state).agenda_bars, None, "still dragging");
+        let _ = a.update(Message::Agenda(AgendaMsg::BarsDone));
+        assert_eq!(State::load(&state).agenda_bars, Some(90));
         let _ = a.update(Message::Agenda(AgendaMsg::Next));
         assert_ne!(a.agenda_place.anchor, today);
         let _ = a.update(Message::Agenda(AgendaMsg::Today));
@@ -8376,6 +8629,7 @@ mod tests {
                 title: outline.rsplit(" / ").next().unwrap_or("").into(),
             }),
             outline: outline.into(),
+            level: index.map_or(0, |_| outline.split(" / ").count()),
         };
         let targets = vec![
             t("a.org", None, ""),
@@ -8504,6 +8758,675 @@ mod tests {
         let entry = a.capture.as_ref().unwrap().entry();
         assert!(entry.ends_with("**"), "{entry}");
         assert_eq!(text_of(&a), "* one\n- [ ] buy milk\n");
+    }
+
+    /// The size buttons change one file's text (S30 R1, R2).
+    #[test]
+    fn a_file_has_its_own_text_size() {
+        let mut a = loaded("* a\ntext\n");
+        a.root = Some(PathBuf::from("/v"));
+        assert_eq!((a.read_size(), a.editor_size(None)), (15, 14));
+        for _ in 0..3 {
+            let _ = a.update(Message::TextSize(Some(1)));
+        }
+        assert_eq!((a.read_size(), a.editor_size(None)), (18, 17));
+        assert_eq!(a.ink().size, 18);
+        // Another file keeps the default; so does the setting.
+        assert_eq!(a.editor_size(Some("other.org")), 14);
+        assert_eq!(a.settings.read_size, 15);
+        // Renaming takes the size along.
+        let _ = a.update(Message::TextSize(None));
+        assert_eq!(a.read_size(), 15);
+    }
+
+    /// Pictures of the note view and the editor, when asked for.
+    #[test]
+    fn snap_note_and_editor() {
+        if crate::snap::wanted().is_none() {
+            return;
+        }
+        let long = "Water them in the evening, not at noon.\n".repeat(30);
+        let mut a = loaded(&format!(
+            "* TODO 学习中文 Learn Chinese :study:\nSCHEDULED: <2026-12-30 Wed>\n\
+             Today 我们学习二十个新的汉字，然后写一封信。 Then rest.\n\
+             1. one\n   - nested 你好\n- [ ] *重要* bold\n{long}"
+        ));
+        let _ = a.update(Message::Mode(Mode::Light));
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        for (percent, name) in [(100, "100"), (150, "150")] {
+            a.settings.cjk_size = percent;
+            let _ = a.cjk_font();
+            let base = Font::MONOSPACE;
+            let family = crate::cjk::load(base, percent);
+            if percent != 100 {
+                a.cjk_loaded(percent, base, family);
+            }
+            let theme = a.theme().unwrap();
+            crate::snap::save(&format!("note-{name}"), &theme, a.view(), (1200, 760));
+            let _ = a.text_action(TextAction::All);
+            a.text_menu(iced::Point::new(900.0, 420.0));
+            crate::snap::save(&format!("selected-{name}"), &theme, a.view(), (1200, 760));
+            a.menu = None;
+            let _ = a.update(Message::StartEditing);
+            crate::snap::save(&format!("edit-{name}"), &theme, a.view(), (1200, 760));
+            let _ = a.update(Message::StopEditing);
+        }
+    }
+
+    #[test]
+    fn note_text_is_selected_and_copied() {
+        // S27 R2, R3, R5.
+        use crate::select::Pick;
+        use blossom_core::share::Place;
+        let mut a = loaded("* a\nRun *this*:\n\n- one\n- two\n* b\nother\n");
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        let labels = |a: &App| -> Vec<(&str, bool)> {
+            let items = a.menu_items(&menu::Target::Text);
+            items
+                .iter()
+                .map(|i| (i.label, i.message.is_some()))
+                .collect()
+        };
+        assert_eq!(
+            labels(&a),
+            [
+                ("Copy", false),
+                ("Copy with formatting", false),
+                ("Select all", true)
+            ]
+        );
+        let ctrl = |c: &str| {
+            Message::Key(keyboard::Event::KeyPressed {
+                key: Key::Character(c.into()),
+                modified_key: Key::Character(c.into()),
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::COMMAND,
+                text: None,
+                repeat: false,
+            })
+        };
+        let _ = a.update(ctrl("a"));
+        assert!(labels(&a).iter().all(|(_, on)| *on));
+        let f = a.file.as_ref().unwrap();
+        let p = f.picked.unwrap();
+        let cut = blossom_core::share::cut(&f.blocks, p.anchor, p.head);
+        assert_eq!(
+            blossom_core::share::plain(&cut),
+            "Run this:\n\n- one\n- two"
+        );
+        let _ = a.view();
+        let _ = a.update(ctrl("c"));
+        // A right click keeps the selection and its menu stays open though
+        // the window reports the same press.
+        let _ = a.update(Message::TextMenu(iced::Point::new(500.0, 300.0)));
+        let _ = a.update(Message::Pointer(Pointer::RightPressed));
+        assert_eq!(a.menu.as_ref().unwrap().target, menu::Target::Text);
+        let _ = a.update(key(keyboard::key::Named::Escape));
+        assert!(a.menu.is_none() && a.file.as_ref().unwrap().picked.is_some());
+        // Esc, or another heading, clears it.
+        let _ = a.update(key(keyboard::key::Named::Escape));
+        assert!(a.file.as_ref().unwrap().picked.is_none());
+        let _ = a.update(Message::Pick(Pick::Start(Place { piece: 0, at: 0 })));
+        let _ = a.update(Message::Pick(Pick::To(Place { piece: 0, at: 3 })));
+        let _ = a.update(Message::Pointer(Pointer::Released));
+        assert!(!a.file.as_ref().unwrap().picked.unwrap().held);
+        let _ = a.update(Message::Select(Selected::Heading(1)));
+        assert!(a.file.as_ref().unwrap().picked.is_none());
+    }
+
+    #[test]
+    fn a_subheading_is_added_and_typed_in() {
+        // S28 R1.
+        let mut a = loaded("* a\n** b\n* c\n");
+        a.file.as_mut().unwrap().folded = [0, 2].into();
+        let _ = a.update(Message::HeadingAction(0, menu::HeadingAction::AddInside));
+        let f = a.file.as_ref().unwrap();
+        assert_eq!(f.doc.as_ref().unwrap().text(), "* a\n** b\n** \n* c\n");
+        assert_eq!(f.selected, Selected::Heading(2));
+        // Its parent opens; the other fold stays with its heading.
+        assert_eq!(f.folded, [3].into());
+        let cursor = f.editor.as_ref().unwrap().content.cursor().position;
+        assert_eq!((cursor.line, cursor.column), (0, 3));
+        let _ = a.update(Message::StopEditing);
+        a.undo(false);
+        assert_eq!(
+            a.file.as_ref().unwrap().doc.as_ref().unwrap().text(),
+            "* a\n** b\n* c\n"
+        );
+    }
+
+    #[test]
+    fn headings_drop_before_inside_and_after_others() {
+        // S28 R3, R4.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* a\n** a1\n* b\n* c\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let drop_on = |a: &mut App, from: usize, to: usize, part| {
+            let _ = a.update(Message::HoverHeading(from, true));
+            let _ = a.update(Message::Pointer(Pointer::Pressed));
+            for x in [10.0, 30.0] {
+                let at = iced::Point::new(x, 50.0);
+                let _ = a.update(Message::Pointer(Pointer::Moved(at)));
+            }
+            let _ = a.update(Message::HoverHeading(from, false));
+            let _ = a.update(Message::HoverPart(to, part));
+            let _ = a.view();
+            let _ = a.update(Message::Pointer(Pointer::Released));
+            sent.take().into_iter().find_map(|r| match r {
+                Request::Run(op) => Some(op),
+                _ => None,
+            })
+        };
+        let next_to = |op| match op {
+            Some(Op::Reorder { heading, to, after }) => Some((heading.title, to.title, after)),
+            _ => None,
+        };
+        let is = |f: &str, t: &str, after| Some((f.to_string(), t.to_string(), after));
+        let op = drop_on(&mut a, 3, 0, drag::Part::Before);
+        assert_eq!(next_to(op), is("c", "a", false));
+        let op = drop_on(&mut a, 0, 2, drag::Part::After);
+        assert_eq!(next_to(op), is("a", "b", true));
+        let op = drop_on(&mut a, 3, 2, drag::Part::Inside);
+        assert!(matches!(op, Some(Op::Refile { under: Some(u), .. }) if u.title == "b"));
+        // Not into its own subtree, or onto itself.
+        assert_eq!(drop_on(&mut a, 0, 1, drag::Part::After), None);
+        assert_eq!(drop_on(&mut a, 0, 0, drag::Part::Before), None);
+    }
+
+    #[test]
+    fn capture_goes_under_a_chosen_heading() {
+        // S28 R2.
+        let (handle, sent) = crate::worker::Handle::recording();
+        let mut a = loaded("* a\n** a1\n* b\n");
+        let _ = a.update(Message::Worker(Event::Ready(handle)));
+        let _ = a.update(Message::OpenCapture);
+        assert!(sent.take().contains(&Request::Targets));
+        let t = |path: &str, title: &str, level: usize| worker::RefileTarget {
+            path: path.into(),
+            heading: Some(HeadingRef {
+                path: path.into(),
+                index: 0,
+                title: title.into(),
+            }),
+            outline: title.into(),
+            level,
+        };
+        let file = a.capture.as_ref().unwrap().file.clone();
+        let all = vec![
+            t(&file, "Plants", 1),
+            t(&file, "Roses", 2),
+            t(&file, "Tools", 1),
+            t("other.org", "Books", 1),
+        ];
+        let _ = a.update(Message::Worker(Event::Targets(Arc::new(all))));
+        let places = |a: &App| -> Vec<String> {
+            let c = a.capture.as_ref().unwrap();
+            c.places.options().iter().map(|p| p.0.clone()).collect()
+        };
+        assert_eq!(places(&a), ["Plants", "Tools"]);
+        let tools = capture_editor::Place("Tools".into());
+        let _ = a.update(Message::CaptureUnder(tools.clone()));
+        let _ = a.view();
+        // Another file has other headings; the choice is gone.
+        let _ = a.update(Message::CaptureFile("other.org".into()));
+        assert_eq!(places(&a), ["Books"]);
+        assert_eq!(a.capture.as_ref().unwrap().under, None);
+        let _ = a.update(Message::CaptureFile(file));
+        let _ = a.update(Message::CaptureUnder(tools));
+        a.edit_text(Group::Typing, |c, _| {
+            c.perform(Action::Edit(iced::widget::text_editor::Edit::Insert('x')));
+            true
+        });
+        let _ = a.update(Message::CaptureSave);
+        let target = sent.take().into_iter().find_map(|r| match r {
+            Request::Run(Op::Capture { target, .. }) => Some(target),
+            _ => None,
+        });
+        assert_eq!(
+            target,
+            Some(blossom_core::capture::Target::Heading {
+                id: None,
+                path: vec!["Tools".into()],
+                first: false,
+            })
+        );
+    }
+
+    #[test]
+    fn recently_edited_headings_come_first() {
+        // S28 R5, R6.
+        use crate::headings::Sort;
+        use std::collections::BTreeSet;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.toml");
+        let mut a = loaded("* a\n* b\n* c\n").with_state(Some(state.clone()));
+        a.root = Some(PathBuf::from("/v"));
+        let doc = |t: &str| Arc::new(Document::parse(t, Keywords::default()));
+        let at = |s: u64| Revision {
+            mtime_ns: s * 1_000_000_000,
+            size: 1,
+        };
+        let path = a.file.as_ref().unwrap().path.clone();
+        let mut disk = |t: &str, s| {
+            let _ = a.update(Message::Worker(Event::Document(
+                path.clone(),
+                doc(t),
+                at(s),
+            )));
+            let _ = a.update(Message::SortHeadings(Sort::Edited));
+            let d = a.file.as_ref().unwrap().doc.clone().unwrap();
+            let times = a.edit_times(&d);
+            crate::headings::list(&d, Sort::Edited, &BTreeSet::new(), &[], &times)
+        };
+        assert_eq!(disk("* a\n* b\n* c\n", 10), [0, 1, 2], "nothing edited yet");
+        assert_eq!(disk("* a\n* b\nmore\n* c\n", 20), [1, 0, 2]);
+        assert_eq!(disk("* a\n* b\nmore\n* c\nmore\n", 30), [2, 1, 0]);
+        // Known again after a restart.
+        let kept = crate::edited::Edited::load(&state.with_file_name("edited.toml"));
+        let last = doc("* a\n* b\nmore\n* c\nmore\n");
+        let file = PathBuf::from("/v").join(&path);
+        assert_eq!(
+            kept.times(&file.to_string_lossy(), &last),
+            [None, Some(20), Some(30)]
+        );
+    }
+
+    /// Pictures of a week with many ongoing items.
+    #[test]
+    fn snap_agenda() {
+        use crate::agenda::{AgendaMsg, Scope};
+        use std::fmt::Write as _;
+        if crate::snap::wanted().is_none() {
+            return;
+        }
+        let mut a = loaded("* one\n");
+        let _ = a.update(Message::Mode(Mode::Light));
+        let _ = a.update(Message::ShowAgenda);
+        let _ = a.update(Message::Agenda(AgendaMsg::Scope(Scope::Week)));
+        let _ = a.update(Message::Agenda(AgendaMsg::ToggleMonths));
+        let day = |n: i64| (a.today + chrono::Duration::days(n)).format("%Y-%m-%d %a");
+        let mut text = format!(
+            "* Meet Anna\n<{} 10:00-11:30>\n* Call\n<{} 15:00>\n* TODO Pay\nDEADLINE: <{}>\n",
+            day(0),
+            day(1),
+            day(1)
+        );
+        for n in 0..9 {
+            let _ = write!(
+                text,
+                "* TODO Project {n}\nSCHEDULED: <{}> DEADLINE: <{}>\n",
+                day(-3 - n),
+                day(4 + n)
+            );
+        }
+        let keywords = Keywords::default();
+        let doc = Document::parse(text, keywords.clone());
+        let notes: Vec<_> = blossom_index::records("a.org", &doc, &keywords, 0)
+            .into_iter()
+            .map(blossom_index::Note::from)
+            .collect();
+        let (from, to) = a.agenda_place.fetch(&a.settings.agenda);
+        let cal = blossom_index::calendar::build(&notes, from, to, a.today);
+        let _ = a.update(Message::Worker(Event::Agenda(Arc::new(cal))));
+        let theme = a.theme().unwrap();
+        for h in [720, 1000] {
+            crate::snap::save(&format!("week-{h}"), &theme, a.view(), (1200, h));
+        }
+        let _ = a.update(Message::Agenda(AgendaMsg::Bars(Some(70.0))));
+        crate::snap::save("week-dragged", &theme, a.view(), (1200, 1000));
+    }
+
+    #[test]
+    fn an_attached_file_has_its_menu() {
+        // S31 R4, R5.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("p.png"), b"x").unwrap();
+        let mut a = loaded("* a\n[[file:p.png]]\n[[file:gone.pdf][the plan]]\n");
+        a.root = Some(dir.path().to_path_buf());
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        let at = iced::Point::new(500.0, 300.0);
+        let open = |a: &mut App, target: &str| -> Vec<(&str, bool)> {
+            let _ = a.update(Message::LinkMenu(target.into()));
+            let _ = a.update(Message::TextMenu(at));
+            let target = a.menu.as_ref().unwrap().target.clone();
+            let items = a.menu_items(&target);
+            items
+                .iter()
+                .map(|i| (i.label, i.message.is_some()))
+                .collect()
+        };
+        assert_eq!(
+            open(&mut a, "file:p.png"),
+            [
+                ("Open", true),
+                ("Show in folder", true),
+                ("Copy path", true),
+                ("Copy picture", true),
+                ("Read text", true)
+            ]
+        );
+        assert_eq!(
+            open(&mut a, "file:gone.pdf"),
+            [
+                ("Open", false),
+                ("Show in folder", false),
+                ("Copy path", false)
+            ]
+        );
+        // A web link has the text's menu.
+        assert_eq!(open(&mut a, "https://x.org")[0].0, "Copy");
+        a.config.import.ocr = Some("off".into());
+        let _ = a.update(Message::Attachment(
+            "p.png".into(),
+            AttachmentAction::ReadText,
+        ));
+        assert!(a.log.last_text().unwrap().contains("switched off"));
+    }
+
+    #[test]
+    fn text_read_from_a_picture_goes_where_it_is_wanted() {
+        // S31 R2, R3.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("p.png"), b"x").unwrap();
+        let mut a = loaded("* a\n[[file:p.png]]\n* b\n");
+        a.root = Some(dir.path().to_path_buf());
+        // Whatever this machine has: the answer is given by hand below.
+        a.config.import.ocr = Some("builtin".into());
+        a.template.data_dir = Some(dir.path().to_path_buf());
+        let read = |a: &mut App, r: Result<&str, &str>| {
+            a.pictures
+                .pretend_reading("a.org", Selected::Heading(0), "p.png");
+            let _ = a.update(Message::TextRead(r.map(String::from).map_err(String::from)));
+        };
+        read(&mut a, Ok("  \n"));
+        assert!(a.log.last_text().unwrap().contains("No text found"));
+        assert!(a.panel().is_none());
+        read(&mut a, Err("no model"));
+        assert!(a.log.last_text().unwrap().contains("no model"));
+        read(&mut a, Ok("Concert\n5 March 2099, 19:30\n"));
+        assert!(a.panel().is_some());
+        // Reading set nothing by itself.
+        assert_eq!(text_of(&a), "* a\n[[file:p.png]]\n* b\n");
+        // Another heading is chosen meanwhile: the picture's gets it.
+        let _ = a.update(Message::Select(Selected::Heading(1)));
+        let deadline = TextFound::Date(PlanningKind::Deadline, 0);
+        let _ = a.update(Message::TextFound(deadline));
+        let _ = a.update(Message::TextFound(TextFound::Insert));
+        assert!(a.panel().is_none());
+        assert_eq!(
+            text_of(&a),
+            "* a\nDEADLINE: <2099-03-05 Thu 19:30>\n[[file:p.png]]\n\nConcert\n\
+             5 March 2099, 19:30\n* b\n"
+        );
+        read(&mut a, Ok("x"));
+        let _ = a.update(key(keyboard::key::Named::Escape));
+        assert!(a.panel().is_none());
+    }
+
+    #[test]
+    fn a_heading_is_exported() {
+        // S32 R1, R5, R6.
+        let dir = tempfile::tempdir().unwrap();
+        let text = "* one\n** two\nx\n* three\n";
+        let mut a = loaded(text);
+        let _ = a.update(Message::Pointer(Pointer::Moved(iced::Point::new(
+            40.0, 80.0,
+        ))));
+        let _ = a.update(Message::MenuChoose(Box::new(Message::HeadingAction(
+            0,
+            menu::HeadingAction::Export,
+        ))));
+        let target = a.menu.as_ref().unwrap().target.clone();
+        assert_eq!(target, menu::Target::Export(0));
+        let labels: Vec<&str> = a.menu_items(&target).iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["PDF file", "Markdown file"]);
+        // The toolbar's button offers the same.
+        a.menu = None;
+        let _ = a.update(Message::Select(Selected::Heading(1)));
+        let _ = a.update(Message::OfferExport);
+        assert_eq!(a.menu.as_ref().unwrap().target, menu::Target::Export(1));
+        // No file picked: nothing is said.
+        let said = a.log.last_text().map(String::from);
+        let _ = a.update(Message::Exported(None));
+        assert_eq!(a.log.last_text().map(String::from), said);
+        let to = dir.path().join("one.pdf");
+        let _ = a.update(Message::Exported(Some(Ok((to.clone(), 1)))));
+        assert_eq!(
+            a.log.last_text().unwrap(),
+            format!("Exported to {}; 1 picture couldn't be read", to.display())
+        );
+        assert_eq!(a.log.made(), Some(to.as_path()));
+        // The next message takes the button away.
+        let _ = a.update(Message::Exported(Some(Err("disk full".into()))));
+        assert_eq!(a.log.last_text(), Some("Couldn't export: disk full"));
+        assert_eq!(a.log.made(), None);
+        assert_eq!(text_of(&a), text);
+    }
+
+    /// The app editing `text`, with a program to check it with, and the
+    /// findings of one check.
+    fn checked(text: &str, dir: &Path, findings: Vec<Finding>) -> App {
+        let program = dir.join("offlinegloss");
+        std::fs::write(&program, "").unwrap();
+        let mut a = loaded(text);
+        a.config.writing.program = Some(program.display().to_string());
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        let _ = a.update(Message::StartEditing);
+        let _ = a.update(Message::Check(Check::Start));
+        let id = writing_of(&a).job().unwrap();
+        let _ = a.update(Message::Check(Check::Found(id, findings)));
+        let _ = a.update(Message::Check(Check::Ended(
+            id,
+            Ok(blossom_semantic::writing::Report {
+                findings: Vec::new(),
+                missing: vec!["Grammar not checked: no model".into()],
+            }),
+        )));
+        a
+    }
+
+    use blossom_semantic::writing::{Finding, Place};
+
+    fn writing_of(a: &App) -> &crate::writing::Writing {
+        &a.file.as_ref().unwrap().editor.as_ref().unwrap().writing
+    }
+
+    fn a_finding(category: &str, (start, end): (usize, usize), new: &str) -> Finding {
+        Finding {
+            category: category.into(),
+            place: Some(Place { start, end }),
+            reason: "Because of this and that.".into(),
+            suggestions: vec![new.into()],
+        }
+    }
+
+    #[test]
+    fn a_checked_note_is_corrected() {
+        // S33 R3–R5, R7.
+        let dir = tempfile::tempdir().unwrap();
+        let text = "* a\nTeh cat. She have it. We utilize it, teh end.\n";
+        let mut a = checked(
+            text,
+            dir.path(),
+            vec![
+                a_finding("spelling", (4, 7), "The"),
+                a_finding("grammar", (13, 25), "She has it."),
+                a_finding("simpler_word", (29, 36), "use"),
+            ],
+        );
+        let ids: Vec<u64> = writing_of(&a).items.iter().map(|i| i.id).collect();
+        assert_eq!(writing_of(&a).missing.len(), 1);
+        // Choosing one selects its words.
+        let _ = a.update(Message::Check(Check::Choose(ids[2])));
+        let ed = |a: &App| {
+            a.file
+                .as_ref()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .content
+                .selection()
+        };
+        assert_eq!(ed(&a).as_deref(), Some("utilize"));
+        let _ = a.view();
+        // Correct two of them, one undo step each.
+        let _ = a.update(Message::Check(Check::Use(ids[1], 0)));
+        let _ = a.update(Message::Check(Check::Use(ids[2], 0)));
+        let new = "* a\nTeh cat. She has it. We use it, teh end.\n";
+        assert_eq!(text_of(&a), new);
+        assert_eq!(writing_of(&a).items.len(), 1);
+        let _ = a.update(Message::Undo);
+        assert!(text_of(&a).contains("She has it. We utilize"));
+        // Typing in the word takes its mark away; nothing else is changed.
+        let _ = a.update(Message::Check(Check::Choose(ids[0])));
+        let _ = a.update(Message::EditorAction(Action::Edit(Edit::Insert('x'))));
+        assert!(writing_of(&a).items.is_empty());
+        let before = text_of(&a);
+        let _ = a.update(Message::Check(Check::Use(ids[0], 0)));
+        assert_eq!(text_of(&a), before);
+    }
+
+    #[test]
+    fn checking_stays_out_of_the_way() {
+        // S33 R1, R2, R5, R7.
+        let dir = tempfile::tempdir().unwrap();
+        let spelling = |at| a_finding("spelling", at, "the");
+        let text = "* a\nteh teh odd\n";
+        let mut a = checked(text, dir.path(), vec![spelling((4, 7)), spelling((8, 11))]);
+        // Its own words: both places go.
+        let id = writing_of(&a).items[0].id;
+        let _ = a.update(Message::Check(Check::AddWord(id)));
+        assert!(writing_of(&a).items.is_empty());
+        let _ = a.update(Message::Check(Check::Added("teh".into(), Err("no".into()))));
+        assert!(a.log.last_text().unwrap().contains("Couldn't add “teh”"));
+        // Grammar can be stopped; what comes later is dropped.
+        let _ = a.update(Message::Check(Check::Grammar));
+        let job = writing_of(&a).job().unwrap();
+        let _ = a.update(Message::Check(Check::Cancel));
+        let _ = a.update(Message::Check(Check::Found(job, vec![spelling((4, 7))])));
+        assert!(writing_of(&a).items.is_empty());
+        // No program: it is said, and nothing breaks.
+        a.config.writing.program = Some("/nowhere/offlinegloss".into());
+        let _ = a.update(Message::Check(Check::Start));
+        assert!(writing_of(&a).missing[0].contains("/nowhere/offlinegloss"));
+        let _ = a.view();
+        let _ = a.update(Message::Check(Check::Close));
+        assert!(!writing_of(&a).open);
+        assert_eq!(text_of(&a), text);
+    }
+
+    #[test]
+    fn the_writing_settings_are_kept() {
+        // S33 R6, R9.
+        use settings_panel::WritingSetting;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut a = app();
+        a.config_path = Some(path.clone());
+        let _ = a.update(Message::Check(Check::Settings));
+        let set = |m| Message::Setting(Setting::Writing(m));
+        let _ = a.update(set(WritingSetting::Server("http://h:7737".into())));
+        let token = blossom_vault::config::Secret("s3cret".into());
+        let _ = a.update(set(WritingSetting::Token(token.clone())));
+        let _ = a.update(set(WritingSetting::Apply));
+        assert_eq!(a.config.writing.server.as_deref(), Some("http://h:7737"));
+        assert_eq!(a.config.writing.token, Some(token));
+        assert!(!format!("{:?}", a.settings_panel).contains("s3cret"));
+        assert!(!a.log.text().contains("s3cret"));
+        let _ = a.update(set(WritingSetting::Ready(vec![(true, "ok".into())])));
+        let _ = a.view();
+    }
+
+    /// The findings list beside and under the text, and its settings.
+    #[test]
+    fn snap_check() {
+        if crate::snap::wanted().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = checked(
+            "* Trip\nI has went to teh shop. She have waited in order to utilize it. 我们去了。\n",
+            dir.path(),
+            vec![
+                a_finding("spelling", (21, 24), "the"),
+                a_finding("grammar", (7, 30), "I went to teh shop."),
+                a_finding("simpler_word", (47, 58), "to"),
+            ],
+        );
+        let id = writing_of(&a).items[2].id;
+        let _ = a.update(Message::Check(Check::Choose(id)));
+        for (mode, name) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+            let _ = a.update(Message::Mode(mode));
+            let theme = a.theme().unwrap();
+            for size in [(1200, 800), (1800, 800)] {
+                crate::snap::save(&format!("check-{name}-{}", size.0), &theme, a.view(), size);
+            }
+        }
+        let _ = a.update(Message::Mode(Mode::Light));
+        let _ = a.update(Message::Check(Check::Settings));
+        let ready = blossom_semantic::writing::Checker::Program("/nowhere".into());
+        let lines = blossom_semantic::writing::ready(&ready);
+        let _ = a.update(Message::Setting(Setting::Writing(
+            settings_panel::WritingSetting::Ready(lines),
+        )));
+        crate::snap::save("check-settings", &a.theme().unwrap(), a.view(), (1200, 800));
+    }
+
+    /// The panel with a picture's text, and the note's toolbar.
+    #[test]
+    fn snap_pictures() {
+        if crate::snap::wanted().is_none() {
+            return;
+        }
+        let mut a = loaded("* Concert\nCome along.\n");
+        let _ = a.update(Message::Mode(Mode::Light));
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        let theme = a.theme().unwrap();
+        a.log.push(
+            log::Kind::Done,
+            "Exported to /home/me/Concert.pdf",
+            Instant::now(),
+        );
+        a.log.offer_folder(PathBuf::from("/home/me/Concert.pdf"));
+        for width in [1200, 1000, 800] {
+            crate::snap::save(&format!("toolbar-{width}"), &theme, a.view(), (width, 400));
+        }
+        let _ = a.update(Message::StartEditing);
+        crate::snap::save("toolbar-edit", &theme, a.view(), (1200, 500));
+        let _ = a.update(Message::StopEditing);
+        a.pictures
+            .pretend_reading("a.org", Selected::Heading(0), "attachments/a/poster.jpg");
+        let _ = a.update(Message::TextRead(Ok(
+            "City Choir\nWinter concert\n5 March 2099, 19:30\nMain Hall, tickets until 3/4/2099"
+                .into(),
+        )));
+        crate::snap::save("read-text", &theme, a.view(), (1200, 700));
+    }
+
+    /// Pictures of the outline while dragging, and of capture.
+    #[test]
+    fn snap_placing() {
+        if crate::snap::wanted().is_none() {
+            return;
+        }
+        let mut a = loaded("* Garden\n** TODO Dig\n** Water\n* Ideas\n* Books\n");
+        let _ = a.update(Message::Mode(Mode::Light));
+        let theme = a.theme().unwrap();
+        let _ = a.update(Message::HoverHeading(4, true));
+        let _ = a.update(Message::Pointer(Pointer::Pressed));
+        for y in [300.0, 215.0] {
+            let at = iced::Point::new(330.0, y);
+            let _ = a.update(Message::Pointer(Pointer::Moved(at)));
+        }
+        let _ = a.update(Message::HoverPart(2, drag::Part::Before));
+        crate::snap::save("drag", &theme, a.view(), (1200, 500));
+        a.drag = None;
+        let _ = a.update(Message::OpenCapture);
+        crate::snap::save("capture", &theme, a.view(), (1200, 500));
     }
 
     #[test]
@@ -8881,13 +9804,21 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["Edit", "Move to…", "Mark done", "Archive", "Delete"]
+            [
+                "Edit",
+                "Add subheading",
+                "Move to…",
+                "Mark done",
+                "Export…",
+                "Archive",
+                "Delete"
+            ]
         );
         // No keyword: no Mark done.
-        assert_eq!(a.menu_items(&menu::Target::Heading(1)).len(), 4);
+        assert_eq!(a.menu_items(&menu::Target::Heading(1)).len(), 6);
         let _ = a.view();
-        // ↓ ↓ ↓ Enter: Mark done.
-        for _ in 0..3 {
+        // ↓ four times, Enter: Mark done.
+        for _ in 0..4 {
             let _ = a.update(key(keyboard::key::Named::ArrowDown));
         }
         let _ = a.update(key(keyboard::key::Named::Enter));
@@ -9218,6 +10149,10 @@ mod tests {
         assert_eq!(a.file.as_ref().unwrap().path, "b.org");
         let _ = a.update(Message::Link("id:123".into()));
         assert!(a.log.last_text().unwrap().contains("not supported"));
+        // S31 R5: a link to an attached file that is gone says so.
+        a.root = Some(PathBuf::from("/nowhere"));
+        let _ = a.update(Message::Link("file:plan.pdf".into()));
+        assert!(a.log.last_text().unwrap().ends_with("plan.pdf isn't there"));
         assert_eq!(normalize("a/./b/../c.org"), "a/c.org");
     }
 

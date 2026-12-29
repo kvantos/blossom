@@ -199,13 +199,14 @@ server_model = "nomic-embed-text"
 
 The sidebar lists your `.org` files, by name (folders first) or with the
 most recently changed first; the choice under the folder name is remembered
-for each notes folder. When the list is longer than the window, **Show
+for each notes folder. The headings of a file can be sorted too, also by when
+you last edited them (Blossom remembers that on this computer). When the list is longer than the window, **Show
 more** opens the rest.
 
 Right-click a file to rename it, move it to a folder, show it in your file
 manager, or delete it (it goes to the trash, and Undo brings it back).
-Right-click a heading in the outline to edit, move, mark done, archive or
-delete it; Shift+F10 or the Menu key opens the same menu from the keyboard.
+Right-click a heading in the outline to edit, move, mark done, export,
+archive or delete it, or to add a subheading; Shift+F10 or the Menu key opens the same menu from the keyboard.
 
 ### Capturing and moving notes
 
@@ -217,6 +218,8 @@ The file picker at the top of the entry changes where it goes. Templates in
 To move a heading, with everything under it, to another file, drag it from
 the outline onto the file in the sidebar, or use **Move to…** above the note
 to put it in another file or under another heading. Both can be undone.
+Within the outline, drop it between two headings to change the order, or on
+the middle of one to put it inside.
 
 ### Importing files and emails
 
@@ -274,7 +277,53 @@ press Enter or space to add it (Blossom suggests tags you already use; ↓
 and Enter pick one), click a tag's × to remove it, and pick dates from the
 calendar button (arrows move, Enter picks, **No date** clears). The level
 picker in the formatting toolbar turns the line into Heading 1, 2, … or
-plain text.
+plain text. Tab and Shift+Tab, or **Indent** and **Outdent**, move lines and
+lists in and out.
+
+**A−** and **A+** change the text size for the open file only. If Chinese
+characters look small beside the letters, make them larger under
+**Settings → Appearance**.
+
+In the reading view, drag over text to select it, then right-click to copy
+it, plain or with its formatting for an email or a word processor.
+
+### Pictures
+
+**Picture…** copies pictures into your notes folder and shows them in the
+note; dropping or pasting one works too. Right-click a picture, or a link to
+an attached file, to open it, show it in its folder, or copy its path or the
+picture itself. **Read text** finds the text in a picture, on your computer,
+with the reader chosen under **Settings → Import**: copy it, insert it below
+the picture, or use a date in it as the heading's Scheduled or Deadline.
+
+### Exporting
+
+**Export…** above a note, or in a heading's right-click menu, saves the
+heading and everything under it as a PDF, or as a Markdown file with its
+pictures in a folder beside it. The note itself isn't changed.
+
+### Checking spelling, grammar and style
+
+**Check** in the editor marks what could be better, in the whole text or in
+the part you selected: spelling in red, grammar in violet, style in blue.
+The list gives the reason for each and puts a suggestion in with a click;
+Undo takes it back. **Check grammar** reads every sentence with a language
+model and can take minutes.
+
+The checking is done by [OfflineGloss](https://github.com/kvantos/offlinegloss),
+a separate program that works offline. Blossom uses `offlinegloss` when it is
+on your `PATH`; **Settings → Writing** takes another place, or the address and
+token of an OfflineGloss server, and shows what is ready. You install its
+dictionaries and models yourself, for example
+`offlinegloss dict install wikt-en-en` for English spelling. What isn't there
+is skipped, and Blossom says so.
+
+```toml
+[writing]
+# program = "~/bin/offlinegloss"
+# server = "http://192.168.1.5:7737"   # used instead of the program
+# token = "..."
+```
 
 ### Diagrams
 
@@ -297,14 +346,15 @@ bars filled to their progress (`[3/8]`, checkboxes or child TODOs). Hover an
 item for its details; click it to open it. From the keyboard, Tab (or ↓ ↑)
 moves through the items, Enter shows an item's card and Enter again opens it,
 Esc hides the card. The files menu at the end of
-the toolbar shows all files or only the ones you tick. Week start, working hours and up
+the toolbar shows all files or only the ones you tick. Drag the line between
+Ongoing and the calendar to give either more room. Week start, working hours and up
 to two extra time zones are under **Settings → Agenda**.
 
 ### Messages
 
 Messages appear on one line at the bottom of the window and fade after a few
 seconds; nothing pops up. After moving, archiving or capturing, the line
-offers **Undo** until the next message. **Log** at the right end (or `~`, or
+offers **Undo** until the next message; after an export, **Show in folder**. **Log** at the right end (or `~`, or
 Ctrl+Shift+M) opens every message since Blossom started, where you can select
 and copy text, copy it all, or save it to a file.
 

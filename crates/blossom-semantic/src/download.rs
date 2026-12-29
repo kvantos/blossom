@@ -81,6 +81,20 @@ pub fn install_from(model: Model, from: &Path, data_dir: &Path) -> Result<(), Se
     })
 }
 
+/// Installs a summary model from a folder (S26 R2), like [`install_from`].
+///
+/// # Errors
+///
+/// As [`install_from`].
+pub fn install_summary_from(
+    model: crate::SummaryModel,
+    from: &Path,
+    data_dir: &Path,
+) -> Result<(), SemanticError> {
+    let files = model.files().map(|f| f.file);
+    install_files(&files, from, &model.dir(data_dir))
+}
+
 /// Checks `files` in `from` and copies them into `dir`.
 fn install_files(files: &[ModelFile], from: &Path, dir: &Path) -> Result<(), SemanticError> {
     for f in files {
@@ -442,5 +456,19 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("404"), "{err}");
+    }
+
+    #[test]
+    fn a_summary_model_installs_from_a_folder_only_whole() {
+        // S26 R2: the missing file is named, and nothing counts as there.
+        let (from, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let model = crate::SummaryModel::SmolLm3;
+        let e = install_summary_from(model, from.path(), data.path()).unwrap_err();
+        assert!(e.to_string().contains(model.files()[0].file.name), "{e}");
+        fs::write(from.path().join(model.files()[0].file.name), "short").unwrap();
+        let e = install_summary_from(model, from.path(), data.path()).unwrap_err();
+        assert!(e.to_string().contains("5 bytes"), "{e}");
+        assert!(!model.is_downloaded(data.path()));
+        assert!(!model.dir(data.path()).exists());
     }
 }

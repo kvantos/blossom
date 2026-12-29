@@ -3,6 +3,7 @@
 //! Images are drawn from [`Picture`]s the app loads through the worker,
 //! keyed by the link path as written; one not loaded yet shows its name.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use blossom_core::render::{Block, Span, Style};
@@ -12,6 +13,7 @@ use iced::widget::{
 };
 use iced::{Color, ContentFit, Element, Fill, Font, Length, Theme, font};
 
+use crate::select::{Pick, Picked, Selectable};
 use crate::settings::Settings;
 use crate::{fonts, style};
 
@@ -28,6 +30,8 @@ pub struct Ink {
     pub code: Font,
     /// Note text size.
     pub size: u32,
+    /// Chinese characters in percent of the letters beside them (S30 R3).
+    pub cjk: u32,
     /// A dark theme: code blocks' syntax colours follow it (S23 R5).
     pub dark: bool,
 }
@@ -42,6 +46,7 @@ impl Ink {
             body: fonts::named(settings.read_font.as_deref(), Font::DEFAULT),
             code: fonts::named(settings.editor_font.as_deref(), Font::MONOSPACE),
             size: settings.read_size,
+            cjk: settings.cjk_size,
             dark: theme.extended_palette().is_dark,
         }
     }
@@ -54,6 +59,7 @@ impl Ink {
             body: Font::DEFAULT,
             code: Font::MONOSPACE,
             size: 15,
+            cjk: 100,
             ..self
         }
     }
@@ -70,6 +76,36 @@ pub struct Actions<M> {
     pub image: fn(String) -> M,
     /// A code block's Copy button: its text (S23 R3).
     pub copy: fn(String) -> M,
+    /// The pointer selects text (S27).
+    pub pick: fn(Pick) -> M,
+    /// A right click on a link or a picture: its target (S31 R5).
+    pub menu: fn(String) -> M,
+}
+
+/// What every block needs to draw itself.
+struct Page<'a, M> {
+    ink: Ink,
+    on: Actions<M>,
+    pictures: &'a Pictures,
+    picked: Option<Picked>,
+    /// The next piece's number, as `share::pieces` counts them.
+    next: Cell<usize>,
+}
+
+impl<'a, M: Clone + 'a> Page<'a, M> {
+    /// The next piece of text.
+    fn piece(&self, spans: Vec<TextSpan<'a, String, Font>>, size: u32) -> Selectable<'a, M> {
+        let n = self.next.get();
+        self.next.set(n + 1);
+        Selectable::new(spans, size, n, self.picked, self.on.pick)
+    }
+
+    fn paragraph(&self, spans: &'a [Span]) -> Selectable<'a, M> {
+        let size = self.ink.size;
+        self.piece(rich(spans, size, self.ink), size)
+            .on_link(self.on.link)
+            .on_link_menu(self.on.menu)
+    }
 }
 
 /// An image for the read view.
@@ -106,8 +142,16 @@ pub fn blocks<'a, M: Clone + 'a>(
     ink: Ink,
     on: Actions<M>,
     pictures: &'a Pictures,
+    picked: Option<Picked>,
 ) -> Element<'a, M> {
-    column(blocks.iter().map(|b| block(b, ink, on, pictures)))
+    let page = Page {
+        ink,
+        on,
+        pictures,
+        picked,
+        next: Cell::new(0),
+    };
+    column(blocks.iter().map(|b| block(b, &page)))
         .spacing(10)
         .width(Fill)
         .into()
@@ -179,16 +223,26 @@ fn picture<'a, M: Clone + 'a>(
     col.push(caption).into()
 }
 
-fn block<'a, M: Clone + 'a>(
-    b: &'a Block,
-    ink: Ink,
-    on: Actions<M>,
-    pictures: &'a Pictures,
-) -> Element<'a, M> {
-    let on_link = on.link;
+fn block<'a, M: Clone + 'a>(b: &'a Block, page: &Page<'a, M>) -> Element<'a, M> {
+    let (ink, on) = (page.ink, page.on);
     match b {
-        Block::Image { path, .. } => picture(path, on, pictures),
-        Block::Paragraph(spans) => paragraph(spans, ink, on_link),
+        Block::Image { path, target } => {
+            let menu = on.menu;
+            crate::watch::Watch::new(
+                picture(path, on, page.pictures),
+                move |event, bounds, cursor| {
+                    let right = matches!(
+                        event,
+                        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                            iced::mouse::Button::Right
+                        ))
+                    );
+                    (right && cursor.is_over(bounds)).then(|| menu(target.clone()))
+                },
+            )
+            .into()
+        }
+        Block::Paragraph(spans) => page.paragraph(spans).into(),
         Block::ListItem {
             bullet,
             checkbox: mark,
@@ -212,7 +266,7 @@ fn block<'a, M: Clone + 'a>(
             };
             row![
                 container(marker).width(22),
-                column(children.iter().map(|c| block(c, ink, on, pictures)))
+                column(children.iter().map(|c| block(c, page)))
                     .spacing(4)
                     .width(Fill)
             ]
@@ -222,17 +276,20 @@ fn block<'a, M: Clone + 'a>(
         Block::Code {
             language,
             text: code,
-        } => crate::code::view(language.as_deref(), code, ink, (on.copy)(code.clone())),
-        Block::Quote(inner) => {
-            container(column(inner.iter().map(|c| block(c, ink, on, pictures))).spacing(8))
-                .padding([8, 14])
-                .width(Fill)
-                .style(style::quote)
-                .into()
+        } => {
+            let language = language.as_deref();
+            let size = ink.size.saturating_sub(1);
+            let text = page.piece(crate::code::spans(language, code, ink), size);
+            crate::code::view(language, text, (on.copy)(code.clone()))
         }
+        Block::Quote(inner) => container(column(inner.iter().map(|c| block(c, page))).spacing(8))
+            .padding([8, 14])
+            .width(Fill)
+            .style(style::quote)
+            .into(),
         Block::Table(rows) => column(rows.iter().map(|cells| {
             row(cells.iter().map(|c| {
-                container(paragraph(c, ink, on_link))
+                container(page.paragraph(c).cell(true))
                     .width(Fill)
                     .padding([2, 6])
                     .into()
@@ -241,15 +298,13 @@ fn block<'a, M: Clone + 'a>(
         }))
         .into(),
         Block::Rule => rule::horizontal(1).into(),
-        Block::Drawer { name, text: body } => container(
-            text(format!(":{name}:\n{body}"))
-                .font(ink.code)
-                .size(ink.size.saturating_sub(2))
-                .style(|t: &Theme| text::Style {
-                    color: Some(style::dim(t)),
-                }),
-        )
-        .into(),
+        Block::Drawer { name, text } => {
+            let shown = blossom_core::share::drawer_text(name, text);
+            let size = ink.size.saturating_sub(2);
+            page.piece(vec![span(shown).font(ink.code)], size)
+                .dim()
+                .into()
+        }
     }
 }
 
@@ -269,10 +324,40 @@ pub fn sized<'a, M: Clone + 'a>(
     ink: Ink,
     on_link: fn(String) -> M,
 ) -> Element<'a, M> {
-    rich_text(spans.iter().map(|s| styled(s, ink)).collect::<Vec<_>>())
+    rich_text(rich(spans, size, ink))
         .size(size)
         .on_link_click(on_link)
         .into()
+}
+
+fn rich(spans: &[Span], size: u32, ink: Ink) -> Vec<TextSpan<'_, String, Font>> {
+    spans
+        .iter()
+        .flat_map(|s| larger(styled(s, ink), &s.text, size, ink.cjk))
+        .collect()
+}
+
+/// `span` (of `text`, at `size`) cut so that its Chinese parts are `percent`
+/// as large as the rest (S30 R3).
+pub fn larger<'a, L: Clone>(
+    span: TextSpan<'a, L, Font>,
+    text: &'a str,
+    size: u32,
+    percent: u32,
+) -> Vec<TextSpan<'a, L, Font>> {
+    if percent <= 100 || !text.chars().any(crate::cjk::is_cjk) {
+        return vec![span];
+    }
+    #[allow(clippy::cast_precision_loss)] // tens of pixels
+    let large = (size * percent) as f32 / 100.0;
+    crate::cjk::runs(text)
+        .into_iter()
+        .map(|(at, cjk)| {
+            let mut piece = span.clone();
+            piece.text = text[at].into();
+            if cjk { piece.size(large) } else { piece }
+        })
+        .collect()
 }
 
 fn styled(s: &Span, ink: Ink) -> TextSpan<'_, String, Font> {

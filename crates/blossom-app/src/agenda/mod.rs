@@ -7,6 +7,7 @@
 
 pub mod month;
 pub mod prefs;
+mod split;
 pub mod timeline;
 pub mod week;
 
@@ -77,6 +78,11 @@ pub enum AgendaMsg {
     ToggleTimeline,
     /// Open or close the three-month strip.
     ToggleMonths,
+    /// The border below the week's bars is dragged: their height; `None`
+    /// is automatic (S29 R3).
+    Bars(Option<f32>),
+    /// The border is let go: remember it.
+    BarsDone,
     /// Open or close the file menu.
     FilesMenu,
     /// Show every file (or, unticked, none).
@@ -112,6 +118,9 @@ pub struct Place {
     pub focus: Option<Target>,
     /// Its card is showing.
     pub card: bool,
+    /// The height of the week's bars, when their border was dragged (S29
+    /// R3); else automatic.
+    pub bars: Option<u16>,
 }
 
 impl Place {
@@ -126,6 +135,7 @@ impl Place {
             menu: false,
             focus: None,
             card: false,
+            bars: None,
         }
     }
 
@@ -147,7 +157,12 @@ impl Place {
             AgendaMsg::ToggleMonths => self.months = !self.months,
             AgendaMsg::FilesMenu => self.menu = !self.menu,
             // The app keeps the chosen files.
-            AgendaMsg::AllFiles(_) | AgendaMsg::File(..) => {}
+            AgendaMsg::AllFiles(_) | AgendaMsg::File(..) | AgendaMsg::BarsDone => {}
+            AgendaMsg::Bars(height) => {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
+                let px = |h: f32| h.clamp(0.0, 4000.0).round() as u16;
+                self.bars = height.map(px);
+            }
         }
         let moved = self.scope != before.scope || self.anchor != before.anchor;
         if moved || self.timeline != before.timeline {
@@ -485,15 +500,23 @@ fn upper<'a>(cal: &'a Calendar, v: &View<'a>, rows_height: f32) -> Vec<Element<'
 }
 
 /// The week (S22 R3, R6): the strip stays put; the day headers with the
-/// time zones, the ongoing items' bars (scrolling on their own past four
-/// rows) and the "Due & planned" row are pinned; only the hour grid below
-/// them scrolls.
-fn week_page<'a>(cal: &'a Calendar, v: &View<'a>, height: f32) -> Element<'a, Message> {
-    let mut parts = upper(cal, v, 0.0);
-    parts.push(week::head(cal, v, (4.0 * 27.0_f32).min(height * 0.25)));
+/// time zones, the ongoing items' bars and the "Due & planned" row are
+/// pinned; only the hour grid below them scrolls. The bars get the room
+/// they need while the day still fits (S29).
+fn week_page<'a>(cal: &'a Calendar, v: &View<'a>) -> Element<'a, Message> {
+    let mut above = upper(cal, v, 0.0);
+    let head = week::head(cal, v);
+    above.push(head.days);
     let v2 = v.clone();
-    parts.push(responsive(move |size| week::grid(cal, &v2, week::hour_for(size.height))).into());
-    Column::with_children(parts).into()
+    let grid = responsive(move |size| week::grid(cal, &v2, week::hour_for(size.height)));
+    split::Split::new(
+        Column::with_children(above).into(),
+        head.bars,
+        head.untimed,
+        grid.into(),
+        v.place.bars.map(f32::from),
+    )
+    .into()
 }
 
 /// Month, Quarter and Year (S22 R3, R4). Month: the strip and timeline,
@@ -534,7 +557,7 @@ pub fn view<'a>(v: &View<'a>) -> Element<'a, Message> {
         let v = v.clone();
         responsive(move |size| {
             if v.place.scope == Scope::Week {
-                week_page(cal, &v, size.height)
+                week_page(cal, &v)
             } else {
                 months_page(cal, &v, size.height)
             }

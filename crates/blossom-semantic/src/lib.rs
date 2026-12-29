@@ -26,6 +26,7 @@ mod store;
 #[cfg(feature = "builtin-model")]
 mod summarise;
 mod summary;
+pub mod writing;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ pub use bert::{BertEmbedder, MAX_TOKENS};
 #[cfg(feature = "builtin-model")]
 pub use download::{
     DownloadProgress, Step, download, download_ocr, download_summary, install_from,
+    install_summary_from,
 };
 pub use model::{Model, ModelFile, Pooling};
 pub use server::{DEFAULT_MODEL, DEFAULT_URL, ServerEmbedder, ServerSettings};
