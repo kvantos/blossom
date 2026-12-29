@@ -12,7 +12,7 @@ Fix what the review found in importing (S20): crashes, lost typing, imports that
 - R3 Closing any capture, saved or discarded, starts the next waiting import, so an import picked while a normal capture was open doesn't wait for ever.
 
 ### What a note gets
-- R4 A summary never starts a heading. A summary line starting with `*` and a space (a model's bullets) gets a space in front, as an email's body does.
+- R4 A summary never starts a heading. A summary line starting with `*` and a space (a model's bullets) gets a space in front, as an email's body does, also inside a list of the email.
 - R9 A title (an email's subject, a document's title) is plain text in its heading. A first word that is one of the vault's TODO keywords or `COMMENT`, a priority cookie (`[#A]`) and trailing tags (`:urgent:`) are put in `=…=`. The original is still named after the title as it was (`todo-list-for-the-move.eml`).
 - R10 An Import template that has its own property drawer gets the import's properties (`SOURCE`, `SHA256`, `IMPORTED`, an email's `FROM` …) in that drawer, not in a second one.
 
@@ -50,3 +50,4 @@ Fix what the review found in importing (S20): crashes, lost typing, imports that
 ## Decisions
 - 2026-12-06 (user): fix every finding of the review; read `.doc` without outside programs, adding `cfb`; when a file can't be read, the note offers both ways forward: install a program, or convert the file (to `.docx`) and import that.
 - 2026-12-06: a `.doc` once imported with "no summary" isn't imported again (the same bytes find the first note, S20 R4), so the note doesn't say "import it again" after installing a program. It says search will then find the file's words, which R6 does.
+- 2026-12-29 (user): R4 also covers a line inside an HTML list (`<li>Price<br>* without tax</li>`), where the space was taken away again. Found by the `import` fuzz target; fixed in 0.6.1 (test `a_line_in_a_list_never_starts_a_heading`).

@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "orgize",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-import"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "cfb",
  "chrono",

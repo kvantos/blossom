@@ -255,18 +255,16 @@ impl Writer {
         if line.is_empty() && !self.pre {
             return;
         }
-        // A line never starts a heading.
-        let safe = if makes_heading(line) {
-            format!(" {line}")
-        } else {
+        let mut text = if self.lists.is_empty() {
             line.to_string()
-        };
-        let indent = "  ".repeat(self.lists.len().saturating_sub(1));
-        let text = if self.lists.is_empty() {
-            safe
         } else {
-            format!("{indent}{}", safe.trim_start())
+            let indent = "  ".repeat(self.lists.len() - 1);
+            format!("{indent}{}", line.trim_start())
         };
+        // A line never starts a heading, in a list either.
+        if makes_heading(&text) {
+            text.insert(0, ' ');
+        }
         self.out.push_str(&text);
         self.out.push('\n');
     }
@@ -465,6 +463,21 @@ mod tests {
             "*Notes*\n\n#+begin_quote\nEarlier mail\n#+end_quote\n\n\
              #+begin_example\nfn x() {\n    1 < 2\n}\n#+end_example\n\n\
              | Item | Price |\n| Beans | €2 |\n\n * not a heading"
+        );
+    }
+
+    #[test]
+    fn a_line_in_a_list_never_starts_a_heading() {
+        // S25 R4
+        assert_eq!(
+            to_org("<ul><li>Price<br>* without tax</li><li>Second</li></ul>"),
+            "- Price\n * without tax\n- Second"
+        );
+        // Outside an item, and in a list inside another.
+        assert_eq!(to_org("<ul>*\tx"), " * x");
+        assert_eq!(
+            to_org("<ul><li>a<ul><li>b<br>** c</li></ul></li></ul>"),
+            "- a\n  - b\n  ** c"
         );
     }
 

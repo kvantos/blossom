@@ -34,6 +34,12 @@
     <binary>blsm</binary>
   </provides>
   <releases>
+    <release version="0.6.1" date="2026-12-29">
+      <description>
+        <p>Fixes importing an email that has a list with a line starting with
+        a star: the line no longer becomes a heading of its own.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-29">
       <description>
         <p>Export a heading as PDF or Markdown. Insert pictures with a button,
