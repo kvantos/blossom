@@ -26,3 +26,4 @@ Share a note or a task with someone who doesn't use Org.
 - Dates are written in words ("Tue 5 Jan 2027, 10:00, every week"). Links to files on this computer stay their words; web and mail links work.
 - Pictures already in `note-files/` are never replaced: the same picture is used again, another one of that name gets a number.
 - PDF text uses the note's font from Settings. Pictures are kept to about 300 dots an inch, so photos don't make a huge file.
+- 2026-12-29 (0.6.2): on a computer with no fonts installed, exporting a PDF says so instead of crashing.

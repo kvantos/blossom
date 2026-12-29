@@ -632,14 +632,20 @@ mod tests {
     /// and input and runs `body`.
     #[cfg(unix)]
     fn program(dir: &std::path::Path, body: &str) -> Checker {
-        use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("offlinegloss");
         let here = dir.display();
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{here}/args'\ncat > '{here}/input'\n{body}\n"
         );
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by another process: a file this one has open for writing is
+        // still open in what a test beside it is starting, and can't be run.
+        let written = Command::new("sh")
+            .args(["-c", r#"printf %s "$2" > "$1" && chmod +x "$1""#, "sh"])
+            .arg(&path)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(written.success());
         Checker::Program(path)
     }
 

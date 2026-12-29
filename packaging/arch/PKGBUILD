@@ -4,13 +4,13 @@
 # tarball beside this file first, so makepkg uses it instead of downloading;
 # for the AUR, replace SKIP with the tarball's sha256sum.
 pkgname=blossom
-pkgver=0.6.1
+pkgver=0.6.2
 pkgrel=1
 pkgdesc="Org mode notes, tasks and agenda (desktop app and blsm CLI)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/kvantos/blossom"
 license=('MIT')
-depends=('gcc-libs' 'glibc' 'libxkbcommon')
+depends=('glibc' 'libgcc' 'libxkbcommon')
 optdepends=(
   'vulkan-icd-loader: GPU rendering with Vulkan'
   'mesa: GPU rendering with OpenGL'

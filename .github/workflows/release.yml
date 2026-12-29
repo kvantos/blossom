@@ -85,7 +85,7 @@ jobs:
     steps:
       - name: Install build tools
         # makepkg also checks the runtime depends (packaging/arch/PKGBUILD).
-        run: pacman -Syu --noconfirm --needed git rust libxkbcommon
+        run: pacman -Syu --noconfirm --needed git rust libgcc libxkbcommon
       - uses: actions/checkout@v4
       - name: Build with makepkg
         env:

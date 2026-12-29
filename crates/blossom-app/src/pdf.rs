@@ -677,6 +677,9 @@ pub fn write(
         fonts,
         pictures,
     };
+    if layout.system.db().is_empty() {
+        return Err("no fonts are installed".into());
+    }
     let mut bands = Vec::new();
     for s in sections {
         layout.section(s, &mut bands);

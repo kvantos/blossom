@@ -631,7 +631,8 @@ mod tests {
         let b = boxes(&p, &(1..10));
         assert_eq!(b.len(), 2);
         assert!(b[0].x > 0.0 && b[1].x < 0.1 && b[1].y > b[0].y, "{b:?}");
-        assert!(b[1].width > 25.0 && b[1].width < 40.0, "{b:?}");
+        // Two characters wide; narrower boxes stand in without a Chinese font.
+        assert!(b[1].width > 15.0 && b[1].width < 40.0, "{b:?}");
         assert_eq!(boxes(&p, &(4..4)).len(), 0);
     }
 }

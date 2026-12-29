@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-app"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "arboard",
  "blossom-core",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-core"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "chrono",
  "orgize",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-import"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "cfb",
  "chrono",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-index"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "blossom-core",
  "blossom-vault",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-semantic"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "blossom-core",
  "blossom-import",
@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-vault"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "blossom-core",
  "blossom-import",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "blsm"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "blossom-core",
  "blossom-index",

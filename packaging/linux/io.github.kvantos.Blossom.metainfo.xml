@@ -34,6 +34,12 @@
     <binary>blsm</binary>
   </provides>
   <releases>
+    <release version="0.6.2" date="2026-12-29">
+      <description>
+        <p>The Arch package asks only for what Blossom needs. Exporting a PDF
+        on a computer without fonts says so instead of crashing.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-29">
       <description>
         <p>Fixes importing an email that has a list with a line starting with
