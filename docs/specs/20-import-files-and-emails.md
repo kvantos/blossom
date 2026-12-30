@@ -18,7 +18,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
 - R7 The text taken from an imported file is searched by words and by meaning, and a hit opens the note that imported it. That text lives beside the index, like the vectors (S00 R1). It is rebuilt from the original when it is missing.
 
 ### Ways in
-- R8 Dropping a file on the window or using **Import…** (the sidebar and Ctrl/Cmd+I) asks "Attach to this note" or "Import as a note". Import opens the capture editor (S07 R2) on the filled-in entry, so you can edit it before saving. Dropping several files makes one entry each.
+- R8 Dropping a file on the window or using **Import** (the top bar, beside Capture: S24 R9a, *user, 2026-12-30*; and Ctrl+Shift+I / ⌘I) asks "Attach to this note" or "Import as a note". Import opens the capture editor (S07 R2) on the filled-in entry, so you can edit it before saving. Dropping several files makes one entry each.
 - R9 `blsm import FILE… [-t TEMPLATE] [--no-summary]` does the same without the editor, through `blossom_vault::ops` (S07 R4).
 - R10 Capture templates get org-capture's link placeholders (`%:from`, `%:to`, `%:subject`, `%:date`, `%:file`) and Blossom's own `%a` (the link to the original), `%(summary)` and `%(body)`. A built-in **Import** template is used when there is none in the config.
 - R11 Summarising runs in the background and doesn't stop you from editing the entry. Until it's ready, a line above the entry shows *"Summarising… (12 s)"* (not in the entry's text, so it doesn't get in the way of typing or undo), and you can save without a summary. When it's ready, the summary goes in as one undoable step: a paragraph under the property drawer (above an email's body), with the tags added to the heading.

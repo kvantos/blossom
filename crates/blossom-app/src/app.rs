@@ -453,7 +453,7 @@ pub enum Message {
     CopyText(String),
     /// Put the editor's lines in a code block for this language (S23 R2).
     CodeBlock(String),
-    /// Import… : pick files to import as notes (S20 R8).
+    /// Import: pick files to import as notes (S20 R8).
     ImportPick,
     /// Files to import, one after the other.
     Import(Vec<PathBuf>),
@@ -3783,7 +3783,7 @@ impl App {
         self.next_import()
     }
 
-    /// Dropped files, the Import… picker and the import queue (S20 R8).
+    /// Dropped files, the Import picker and the import queue (S20 R8).
     fn import_message(&mut self, message: Message) -> Task<Message> {
         match message {
             // A file is open: ask whether to attach or import; else import.
@@ -5383,24 +5383,7 @@ impl App {
             rule::horizontal(1),
             iced::widget::responsive(move |size| self.file_list(size.height)),
             rule::horizontal(1),
-            if self.new_file.is_some() {
-                newfile::view(self.new_file.as_ref(), &self.files)
-            } else {
-                row![
-                    newfile::view(None, &self.files),
-                    with_hint(
-                        button(text("Import…").size(13))
-                            .on_press(Message::ImportPick)
-                            .padding([6, 12])
-                            .style(button::text),
-                        format!(
-                            "Import emails (.eml) and documents as notes ({})",
-                            keys::AppKey::Import.hint()
-                        ),
-                    ),
-                ]
-                .into()
-            },
+            newfile::view(self.new_file.as_ref(), &self.files),
         ]
         .into()
     }
@@ -6367,7 +6350,7 @@ struct Imports {
     dropped: Vec<PathBuf>,
 }
 
-/// The Import… file picker (S20 R8).
+/// The Import file picker (S20 R8).
 fn pick_imports() -> Task<Message> {
     Task::perform(
         async {

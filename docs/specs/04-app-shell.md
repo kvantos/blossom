@@ -8,7 +8,7 @@ The `blossom` window: a top bar of icons, a sidebar listing the `.org` files, th
 ## Requirements
 - R1 The window never blocks on disk, index or model work; a background worker does it.
 - R2 Changes by other programs refresh the views, keeping the selection where possible.
-- R3 The top bar has icons for: show/hide sidebar, search field, Agenda, Capture, Settings, each with a hint naming the action and its shortcut.
+- R3 The top bar has icons for: show/hide sidebar, search field, Agenda, Capture, Import *(user, 2026-12-30)*, Settings, each with a hint naming the action and its shortcut.
 - R4 The sidebar lists only the `.org` files, with a "New file" form.
 - R5 On startup the last open file opens, else `inbox.org`, else nothing.
 - R6 Quitting by any route (close button, Ctrl+Q, ⌘Q, macOS Quit menu) writes waiting edits first.

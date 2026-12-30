@@ -224,8 +224,8 @@ the middle of one to put it inside.
 ### Importing files and emails
 
 Drop an email (`.eml`), a PDF, a Word or OpenDocument file, or a picture on
-the window and choose **Import as a note**, or use **Import…** at the bottom
-of the sidebar (Ctrl+Shift+I, ⌘I). Blossom copies the file into the
+the window and choose **Import as a note**, or use **Import** in the top
+bar, next to Capture (Ctrl+Shift+I, ⌘I). Blossom copies the file into the
 attachments folder next to your inbox
 and opens a new entry for it in Capture: the email's subject or the
 document's title, a link to the copy, and for an email its sender, date,
