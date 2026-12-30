@@ -1,5 +1,5 @@
-//! The vector store: one normalised vector per distinct passage, keyed by
-//! [`text_hash`], saved as a small binary file.
+//! The vector store: one normalised vector per distinct part of a note
+//! ([`Parts`]), keyed by [`crate::text_hash`], saved as a small binary file.
 //!
 //! File layout, little-endian: `BLSV`, format version (u32), dims (u32),
 //! id length (u32) and id bytes, count (u64), then per vector its hash (u64)
@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use blossom_index::Note;
 
-use crate::rank::relevant;
-use crate::{Embedder, SemanticError, passage, text_hash};
+use crate::rank::{Spread, relevant};
+use crate::{Embedder, Parts, SemanticError};
 
 const MAGIC: &[u8; 4] = b"BLSV";
 const VERSION: u32 = 1;
@@ -57,8 +57,10 @@ pub struct SyncReport {
 pub struct Hit {
     /// Index into the notes passed to [`VectorStore::search`].
     pub index: usize,
-    /// Similarity; higher is closer.
+    /// Similarity of its closest part; higher is closer.
     pub score: f32,
+    /// Which of the note's parts that is.
+    pub part: usize,
 }
 
 impl VectorStore {
@@ -134,13 +136,13 @@ impl VectorStore {
         self.vectors.is_empty()
     }
 
-    /// How many distinct passages of `notes` have no vector yet.
+    /// How many distinct parts have no vector yet.
     #[must_use]
-    pub fn pending(&self, notes: &[Note]) -> usize {
-        missing(&self.vectors, notes).len()
+    pub fn pending(&self, parts: &Parts) -> usize {
+        missing(&self.vectors, parts).len()
     }
 
-    /// Embeds the passages of `notes` that have no vector, `batch` at a
+    /// Embeds the `parts` that have no vector, `batch` at a
     /// time, and drops vectors no note uses any more. `progress` hears
     /// after every batch; returning `Break` stops early, keeping the
     /// vectors made so far. Doesn't save: call [`VectorStore::save`].
@@ -152,21 +154,21 @@ impl VectorStore {
     pub fn sync(
         &mut self,
         embedder: &dyn Embedder,
-        notes: &[Note],
+        parts: &Parts,
         batch: usize,
         progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<SyncReport, SemanticError> {
-        let wanted: HashSet<u64> = notes.iter().map(|n| text_hash(&passage(n))).collect();
+        let wanted: HashSet<u64> = parts.all().iter().map(|(h, _)| *h).collect();
         let before = self.vectors.len();
         self.vectors.retain(|h, _| wanted.contains(h));
         let mut report = SyncReport {
             removed: before - self.vectors.len(),
             ..SyncReport::default()
         };
-        let todo = missing(&self.vectors, notes);
+        let todo = missing(&self.vectors, parts);
         let total = todo.len();
         for chunk in todo.chunks(batch.max(1)) {
-            let texts: Vec<&str> = chunk.iter().map(|(_, t)| t.as_ref()).collect();
+            let texts: Vec<&str> = chunk.iter().map(|(_, t)| *t).collect();
             let vectors = embedder.embed_passages(&texts)?;
             if vectors.len() != chunk.len() {
                 return Err(SemanticError::Shape {
@@ -205,17 +207,25 @@ impl VectorStore {
         limit: usize,
     ) -> Result<Vec<Hit>, SemanticError> {
         let q = self.normalised(embedder.embed_query(query)?)?;
-        let mut hits: Vec<Hit> = notes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, n)| {
-                let v = self.vectors.get(&text_hash(&passage(n)))?;
+        let parts = Parts::of(notes);
+        let mut scores = Vec::with_capacity(parts.all().len());
+        let mut hits: Vec<Hit> = Vec::with_capacity(notes.len());
+        for index in 0..parts.notes() {
+            let mut best: Option<Hit> = None;
+            for (part, (hash, _)) in parts.note(index).iter().enumerate() {
+                let Some(v) = self.vectors.get(hash) else {
+                    continue;
+                };
                 let score = v.iter().zip(&q).map(|(a, b)| a * b).sum();
-                Some(Hit { index, score })
-            })
-            .collect();
+                scores.push(score);
+                if best.is_none_or(|b| score > b.score) {
+                    best = Some(Hit { index, score, part });
+                }
+            }
+            hits.extend(best);
+        }
         hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.index.cmp(&b.index)));
-        let mut hits = relevant(&hits, notes, query);
+        let mut hits = relevant(&hits, Spread::of(&scores), notes, query);
         hits.truncate(limit);
         Ok(hits)
     }
@@ -270,19 +280,14 @@ impl VectorStore {
     }
 }
 
-/// Distinct passages of `notes` without a vector, in note order.
-fn missing<'a>(
-    vectors: &HashMap<u64, Vec<f32>>,
-    notes: &'a [Note],
-) -> Vec<(u64, std::borrow::Cow<'a, str>)> {
+/// Distinct parts without a vector, in order.
+fn missing<'a>(vectors: &HashMap<u64, Vec<f32>>, parts: &'a Parts) -> Vec<(u64, &'a str)> {
     let mut seen = HashSet::new();
-    notes
+    parts
+        .all()
         .iter()
-        .map(|n| {
-            let text = passage(n);
-            (text_hash(&text), text)
-        })
         .filter(|(h, _)| !vectors.contains_key(h) && seen.insert(*h))
+        .map(|(h, t)| (*h, t.as_str()))
         .collect()
 }
 
@@ -395,9 +400,13 @@ mod tests {
         let hits: Vec<Hit> = scores
             .iter()
             .enumerate()
-            .map(|(index, &score)| Hit { index, score })
+            .map(|(index, &score)| Hit {
+                index,
+                score,
+                part: 0,
+            })
             .collect();
-        let order: Vec<usize> = relevant(&hits, &ns, "diagram")
+        let order: Vec<usize> = relevant(&hits, Spread::of(&scores), &ns, "diagram")
             .iter()
             .map(|h| h.index)
             .collect();
@@ -408,18 +417,20 @@ mod tests {
             Hit {
                 index: 1,
                 score: 0.9,
+                part: 0,
             },
             Hit {
                 index: 2,
                 score: 0.1,
+                part: 0,
             },
         ];
-        assert_eq!(relevant(&few, &ns, "zzz").len(), 2);
+        assert_eq!(relevant(&few, Spread::of(&[0.9, 0.1]), &ns, "zzz").len(), 2);
     }
 
     fn sync(store: &mut VectorStore, e: &dyn Embedder, notes: &[Note]) -> SyncReport {
         store
-            .sync(e, notes, 2, &mut |_| ControlFlow::Continue(()))
+            .sync(e, &Parts::of(notes), 2, &mut |_| ControlFlow::Continue(()))
             .unwrap()
     }
 
@@ -450,7 +461,7 @@ mod tests {
         let e = TestEmbedder::new(64);
         let n = notes("* Buy milk\nand bread\n* Fix the bike\n* Call the vet about the cat\n");
         let mut s = VectorStore::in_memory(&e);
-        assert_eq!(s.pending(&n), 3);
+        assert_eq!(s.pending(&Parts::of(&n)), 3);
         assert_eq!(sync(&mut s, &e, &n).added, 3);
         let hits = s.search(&e, "bread and milk", &n, 2).unwrap();
         assert_eq!(hits.len(), 2);
@@ -464,17 +475,43 @@ mod tests {
         // S20 R7: the note says little; the file it imported says more.
         let e = TestEmbedder::new(64);
         let mut n = notes("* Invoice 2026-114\nA bill.\n* Fix the bike\n");
-        n[0].record.attachment_text =
-            format!("Hosting and support for October{}", " padding".repeat(400));
-        let mut s = VectorStore::in_memory(&e);
-        assert_eq!(sync(&mut s, &e, &n).added, 2);
-        let hits = s.search(&e, "october hosting support", &n, 1).unwrap();
-        assert_eq!(hits[0].index, 0);
-        assert!(passage(&n[0]).starts_with("Invoice 2026-114\nA bill.\n\nHosting"));
-        assert_eq!(
-            passage(&n[0]).chars().count(),
-            "Invoice 2026-114\nA bill.\n\n".len() + 2000
+        // The words are at the very end (S35 R1).
+        n[0].record.attachment_text = format!(
+            "{}\nHosting and support for October",
+            "padding goes here\n".repeat(400)
         );
+        let parts = Parts::of(&n);
+        assert!(parts.note(0).len() > 5);
+        let mut s = VectorStore::in_memory(&e);
+        sync(&mut s, &e, &n);
+        let hits = s.search(&e, "october hosting support", &n, 1).unwrap();
+        assert_eq!((hits[0].index, hits[0].part), (0, parts.note(0).len() - 1));
+        assert_eq!(
+            crate::matching_lines(&n[0], hits[0].part, "october hosting support"),
+            "Hosting and support for October"
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_long_email_is_found() {
+        // S35 R1, R1a.
+        let e = TestEmbedder::new(256);
+        let mail = (0..200)
+            .map(|i| format!("Greetings number {i} and more of it."))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let n = notes(&format!(
+            "* Re: plans\n:PROPERTIES:\n:FROM: Anna\n:SHA256: 1\n:END:\n{mail}\n\nWe agreed on \
+             columns source, target and validity.\n* Tea\n* Milk\n* Bread\n"
+        ));
+        let mut s = VectorStore::in_memory(&e);
+        sync(&mut s, &e, &n);
+        let query = "columns source target validity";
+        let hits = s.search(&e, query, &n, 5).unwrap();
+        assert_eq!(hits[0].index, 0);
+        assert!(crate::matching_lines(&n[0], hits[0].part, query).starts_with("We agreed on"));
+        // By who sent it.
+        assert_eq!(s.search(&e, "Anna", &n, 5).unwrap()[0].index, 0);
     }
 
     #[test]
@@ -507,14 +544,14 @@ mod tests {
         let mut s = VectorStore::in_memory(&e);
         let mut seen = Vec::new();
         let r = s
-            .sync(&e, &n, 2, &mut |p| {
+            .sync(&e, &Parts::of(&n), 2, &mut |p| {
                 seen.push(p);
                 ControlFlow::Break(())
             })
             .unwrap();
         assert_eq!(seen, [Progress { done: 2, total: 5 }]);
         assert_eq!((r.added, r.left), (2, 3));
-        assert_eq!(s.pending(&n), 3);
+        assert_eq!(s.pending(&Parts::of(&n)), 3);
         // Unsynced notes are left out of results.
         assert_eq!(s.search(&e, "c", &n, 10).unwrap().len(), 2);
         assert_eq!(sync(&mut s, &e, &n).added, 3);
@@ -532,7 +569,7 @@ mod tests {
         let file = VectorStore::file_for(dir.path(), "test-16");
         assert_eq!(file, dir.path().join("semantic/test-16.bin"));
         let again = VectorStore::open(dir.path(), &e);
-        assert_eq!(again.pending(&n), 0);
+        assert_eq!(again.pending(&Parts::of(&n)), 0);
         assert_eq!(
             again.search(&e, "milk", &n, 1).unwrap(),
             s.search(&e, "milk", &n, 1).unwrap()
@@ -580,7 +617,7 @@ mod tests {
         }
         let mut s = VectorStore::in_memory(&Bad);
         let n = notes("* a\n");
-        let err = s.sync(&Bad, &n, 8, &mut |_| ControlFlow::Continue(()));
+        let err = s.sync(&Bad, &Parts::of(&n), 8, &mut |_| ControlFlow::Continue(()));
         assert!(matches!(
             err,
             Err(SemanticError::Shape {

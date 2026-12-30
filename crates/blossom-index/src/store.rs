@@ -26,7 +26,7 @@ use crate::record::{Note, NoteRecord, intro_record, records};
 
 /// Bump when the schema or the record format changes; an index with another
 /// version (or other settings) is deleted and rebuilt.
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 const META_FILE: &str = "blossom-index.meta";
 const GRAMS: &str = "grams3";
 const WRITER_MEMORY: usize = 50_000_000;
@@ -344,6 +344,19 @@ impl NoteIndex {
         let term = narrowing_term(query);
         let candidates = self.notes(&self.note_query("note", term.as_deref()))?;
         Ok(filter_and_sort(candidates, query, ctx))
+    }
+
+    /// Every heading and file intro that `filter` allows, for ranking by
+    /// meaning (S35 R1b).
+    ///
+    /// # Errors
+    ///
+    /// On tantivy errors or undecodable records.
+    pub fn candidates(&self, filter: &Query, ctx: &MatchContext) -> Result<Vec<Note>, IndexError> {
+        let term = narrowing_term(filter);
+        let mut found = self.notes(&self.note_query("note", term.as_deref()))?;
+        found.extend(self.notes(&self.note_query("intro", term.as_deref()))?);
+        Ok(filter_and_sort(found, filter, ctx))
     }
 
     /// Like [`NoteIndex::search`], but when the query has a plain-text term

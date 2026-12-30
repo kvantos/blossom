@@ -1096,9 +1096,7 @@ fn after_change(o: &mut Open, paths: &[String], loaded: Option<&str>, emit: &mut
 fn emit_live(o: &mut Open, emit: &mut dyn FnMut(Event)) {
     emit_agenda(o, emit);
     if let Some(m) = &o.meaning {
-        m.send(meaning::In::Notes(Arc::new(
-            o.index.all().unwrap_or_default(),
-        )));
+        m.send(meaning::In::Notes(everything(o)));
     }
     if o.search.is_some() {
         emit_search(o, emit);
@@ -1116,6 +1114,9 @@ pub struct SearchResults {
     pub notes: Vec<Note>,
     /// By meaning: each note's similarity, higher is closer.
     pub scores: Vec<f32>,
+    /// By meaning: each note's line that says most about the query (S35
+    /// R1c).
+    pub lines: Vec<String>,
     /// By meaning: words of the query that no note has (S34 R4).
     pub absent: Vec<String>,
 }
@@ -1150,6 +1151,12 @@ fn match_context(o: &Open) -> MatchContext {
     }
 }
 
+/// Every heading and file intro, for search by meaning (S35 R1b).
+fn everything(o: &Open) -> Arc<Vec<Note>> {
+    let all = o.index.candidates(&Query::parse(""), &match_context(o));
+    Arc::new(all.unwrap_or_default())
+}
+
 /// Starts the meaning thread, with every heading, unless it runs already.
 fn start_meaning(o: &mut Open) {
     if o.meaning.is_none() {
@@ -1160,9 +1167,7 @@ fn start_meaning(o: &mut Open) {
             o.index_dir.clone(),
             move |e| drop(myself.send(Input::Meaning(generation, e))),
         );
-        m.send(meaning::In::Notes(Arc::new(
-            o.index.all().unwrap_or_default(),
-        )));
+        m.send(meaning::In::Notes(everything(o)));
         o.meaning = Some(m);
     }
 }
@@ -1172,7 +1177,7 @@ fn start_meaning(o: &mut Open) {
 /// words there is nothing to rank; empty results say so at once.
 fn ask_meaning(o: &mut Open, query: &str, emit: &mut dyn FnMut(Event)) {
     let (words, filter) = Query::parse(query).split_text();
-    let candidates = match o.index.search(&filter, &match_context(o)) {
+    let candidates = match o.index.candidates(&filter, &match_context(o)) {
         Ok(c) => c,
         Err(e) => return emit(Event::Error(e.to_string())),
     };
@@ -2120,6 +2125,39 @@ about the milk run
             Event::Search(r) if !r.meaning => Some(()),
             _ => None,
         });
+    }
+
+    #[test]
+    fn parents_people_and_intros_are_found_by_meaning() {
+        // S35 R1a, R1b, R1c.
+        let dir = tempfile::tempdir().unwrap();
+        let h = opened_with(
+            dir.path(),
+            &[(
+                "m.org",
+                "Our bread rules\n* Groceries\n** Friday\nCall Tom\nbuy the rolls\n* Fix the bicycle\n",
+            )],
+            SemanticConfig {
+                model: Some("server".into()),
+                server: Some(embed_server()),
+                server_model: Some("t".into()),
+                ..SemanticConfig::default()
+            },
+        );
+        by_meaning(&h, "groceries rolls");
+        wait_ready(&h);
+        let r = h.wait(|e| match e {
+            Event::Search(r) if r.meaning => Some(r),
+            _ => None,
+        });
+        assert_eq!(r.notes[0].record.title, "Friday");
+        assert_eq!(r.lines[0], "buy the rolls");
+        by_meaning(&h, "bread rules");
+        let r = h.wait(|e| match e {
+            Event::Search(r) if r.query == "bread rules" => Some(r),
+            _ => None,
+        });
+        assert!(r.notes[0].record.is_intro());
     }
 
     #[test]

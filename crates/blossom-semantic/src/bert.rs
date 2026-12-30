@@ -18,9 +18,9 @@ use tokenizers::{PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
 use crate::model::{Model, Pooling};
 use crate::{CustomModel, Embedder, SemanticError};
 
-/// Tokens per text at most. The models take 512; a heading's opening says
-/// most of what it is about, and shorter is much faster on a CPU.
-pub const MAX_TOKENS: usize = 256;
+/// Tokens per text at most, all the models take. Notes are cut into parts
+/// well below it (S35 R1).
+pub const MAX_TOKENS: usize = 512;
 
 /// A loaded built-in or custom model.
 pub struct BertEmbedder {
@@ -390,7 +390,9 @@ Ask about SQL and reporting.
             .collect();
         let mut store = VectorStore::in_memory(&e);
         store
-            .sync(&e, &notes, 16, &mut |_| ControlFlow::Continue(()))
+            .sync(&e, &crate::Parts::of(&notes), 16, &mut |_| {
+                ControlFlow::Continue(())
+            })
             .unwrap();
         let cases: [(&str, &[&str], &[&str]); 10] = [
             (

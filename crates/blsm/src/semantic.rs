@@ -14,12 +14,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use blossom_index::{Note, Query};
-use blossom_semantic::{Backend, Embedder, SharedEmbedder, VectorStore, open_embedder};
+use blossom_semantic::{Backend, Embedder, Parts, SharedEmbedder, VectorStore, open_embedder};
 use blossom_vault::config;
 
 use crate::{Session, fail, output};
 
-/// Headings per embedding call.
+/// Parts per embedding call.
 const BATCH: usize = 32;
 
 /// Vectors are saved at least this often while embedding, so stopping a
@@ -37,8 +37,9 @@ pub fn search(s: &Session, query: &str, limit: usize) -> Result<(), Box<dyn Erro
     let backend = Backend::from_config(&s.config.semantic).map_err(fail)?;
     let embedder = embedder(&backend)?;
     let mut store = VectorStore::open(&s.index_dir, embedder.as_ref());
-    embed_all(&mut store, embedder.as_ref(), &s.index.all()?)?;
-    let candidates = s.index.search(&filter, &s.ctx)?;
+    let everything = s.index.candidates(&Query::parse(""), &s.ctx)?;
+    embed_all(&mut store, embedder.as_ref(), &Parts::of(&everything))?;
+    let candidates = s.index.candidates(&filter, &s.ctx)?;
     let hits = store.search(embedder.as_ref(), &words, &candidates, limit)?;
     let absent = blossom_semantic::absent_words(&words, &candidates);
     if !absent.is_empty() {
@@ -90,31 +91,31 @@ fn download(m: blossom_semantic::Model, data_dir: &std::path::Path) -> Result<()
     Ok(result?)
 }
 
-/// Embeds every heading that has no vector yet, saving as it goes.
+/// Embeds every part that has no vector yet, saving as it goes.
 fn embed_all(
     store: &mut VectorStore,
     embedder: &dyn Embedder,
-    notes: &[Note],
+    parts: &Parts,
 ) -> Result<(), Box<dyn Error>> {
-    let pending = store.pending(notes);
+    let pending = store.pending(parts);
     if pending == 0 {
         // Nothing to embed; drop vectors of headings that are gone.
-        let r = store.sync(embedder, notes, BATCH, &mut |_| ControlFlow::Continue(()))?;
+        let r = store.sync(embedder, parts, BATCH, &mut |_| ControlFlow::Continue(()))?;
         if r.removed > 0 {
             store.save()?;
         }
         return Ok(());
     }
     eprintln!(
-        "blsm: embedding {pending} {} with {} (next time only new and changed ones)",
-        if pending == 1 { "heading" } else { "headings" },
+        "blsm: embedding {pending} {} of your notes with {} (next time only new and changed ones)",
+        if pending == 1 { "part" } else { "parts" },
         embedder.id()
     );
     let mut meter = Meter::new();
     let mut done = 0;
     loop {
         let started = Instant::now();
-        let result = store.sync(embedder, notes, BATCH, &mut |p| {
+        let result = store.sync(embedder, parts, BATCH, &mut |p| {
             meter.show(|| format!("blsm: embedded {} of {pending}", done + p.done));
             if started.elapsed() > SAVE_EVERY {
                 ControlFlow::Break(())

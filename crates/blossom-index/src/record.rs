@@ -55,6 +55,13 @@ pub struct NoteRecord {
     /// the index, empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub attachment_text: String,
+    /// The titles of the headings it is under, the topmost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
+    /// For an imported email, who sent it to whom and when, from its
+    /// properties (S35 R1a); empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mail: String,
 }
 
 /// Records for every heading of `doc`.
@@ -92,9 +99,37 @@ pub fn records(path: &str, doc: &Document, keywords: &Keywords, modified: u64) -
                 text: format!("{}\n{}", h.title, doc.body_text(h.index)),
                 progress: progress(doc, h.index, keywords),
                 attachment_text: String::new(),
+                parents: parents(doc, h.parent),
+                mail: mail(h),
             }
         })
         .collect()
+}
+
+/// The titles from the topmost heading down to `parent`.
+fn parents(doc: &Document, mut parent: Option<usize>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Some(h) = parent.and_then(|p| doc.headings().get(p)) {
+        out.push(h.title.clone());
+        parent = h.parent;
+    }
+    out.reverse();
+    out
+}
+
+/// `From: …, To: …, Date: …` of a heading that imported an email.
+fn mail(h: &blossom_core::Heading) -> String {
+    if h.property("SHA256").is_none() {
+        return String::new();
+    }
+    [("From", "FROM"), ("To", "TO"), ("Date", "DATE")]
+        .iter()
+        .filter_map(|(label, key)| {
+            let v = h.property(key)?.trim();
+            (!v.is_empty()).then(|| format!("{label}: {v}"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A progress cookie in `title`: `[3/8]` is (3, 8), `[40%]` is (40, 100).
@@ -201,6 +236,8 @@ pub fn intro_record(path: &str, doc: &Document, modified: u64) -> Option<NoteRec
         modified,
         progress: None,
         attachment_text: String::new(),
+        parents: Vec::new(),
+        mail: String::new(),
     })
 }
 

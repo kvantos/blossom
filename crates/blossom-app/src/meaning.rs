@@ -23,14 +23,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use blossom_index::Note;
-use blossom_semantic::{Backend, SharedEmbedder, VectorStore, open_embedder};
+use blossom_semantic::{Backend, Parts, SharedEmbedder, VectorStore, open_embedder};
 
 use crate::worker::{Event, SearchResults};
 
 /// Results shown at most.
 pub const LIMIT: usize = 50;
 
-/// Headings per embedding call.
+/// Parts per embedding call.
 const BATCH: usize = 16;
 
 /// Vectors are saved at least this often while embedding.
@@ -63,14 +63,14 @@ pub enum Status {
     },
     /// Loading the model or connecting to the server.
     Loading,
-    /// Reading headings for meaning: so many of so many.
+    /// Reading the notes for meaning: so many parts of so many.
     Embedding {
-        /// Headings done in this run.
+        /// Parts done in this run.
         done: usize,
-        /// Headings to do in this run.
+        /// Parts to do in this run.
         total: usize,
     },
-    /// Every heading has a vector.
+    /// Every part of every note has a vector.
     Ready,
     /// Something went wrong; the message says what.
     Failed(String),
@@ -130,7 +130,7 @@ pub struct Ask {
 /// A message to the thread.
 #[derive(Debug)]
 pub enum In {
-    /// Every heading in the vault (sent first, then after every change).
+    /// Every heading and file intro in the vault (sent first, then after every change).
     Notes(Arc<Vec<Note>>),
     /// The query to answer now and after every improvement, or none.
     Ask(Option<Ask>),
@@ -213,7 +213,7 @@ struct State {
     cancel: Arc<AtomicBool>,
     embedder: Option<SharedEmbedder>,
     store: Option<VectorStore>,
-    notes: Option<Arc<Vec<Note>>>,
+    notes: Option<Parts>,
     ask: Option<Ask>,
     /// Whether the current ask has been answered with the current vectors.
     answered: bool,
@@ -224,7 +224,7 @@ struct State {
     /// The last status sent.
     status: Option<Status>,
     last_progress: Option<Instant>,
-    /// Headings embedded since the last `Ready`.
+    /// Parts embedded since the last `Ready`.
     embedded: usize,
     /// Vectors not saved yet.
     dirty: bool,
@@ -278,7 +278,7 @@ impl State {
 
     fn handle(&mut self, message: In) {
         match message {
-            In::Notes(notes) => self.notes = Some(notes),
+            In::Notes(notes) => self.notes = Some(Parts::of(&notes)),
             In::Ask(ask) => {
                 self.ask = ask;
                 self.answered = false;
@@ -484,6 +484,13 @@ impl State {
                         .map(|h| ask.candidates[h.index].clone())
                         .collect(),
                     scores: hits.iter().map(|h| h.score).collect(),
+                    lines: hits
+                        .iter()
+                        .map(|h| {
+                            let note = &ask.candidates[h.index];
+                            blossom_semantic::matching_lines(note, h.part, &ask.words)
+                        })
+                        .collect(),
                     absent: blossom_semantic::absent_words(&ask.words, &ask.candidates),
                 };
                 (self.out)(Event::Search(Arc::new(results)));
@@ -494,13 +501,13 @@ impl State {
 
     /// Embeds batches until done, a message arrives or it is time to save.
     fn embed_round(&mut self, rx: &Receiver<In>, stash: &mut VecDeque<In>) {
-        let (Some(e), Some(notes)) = (&self.embedder, self.notes.clone()) else {
+        let (Some(e), Some(notes)) = (&self.embedder, &self.notes) else {
             return;
         };
         let Some(store) = self.store.as_mut() else {
             return;
         };
-        let pending = store.pending(&notes);
+        let pending = store.pending(notes);
         if pending == 0 {
             self.embedded = 0;
             self.save();
@@ -513,7 +520,7 @@ impl State {
         let started = Instant::now();
         let embedded = self.embedded;
         let mut progress = Vec::new();
-        let result = store.sync(e.as_ref(), &notes, BATCH, &mut |p| {
+        let result = store.sync(e.as_ref(), notes, BATCH, &mut |p| {
             progress.push(Status::Embedding {
                 done: embedded + p.done,
                 total,

@@ -11,7 +11,8 @@ use std::collections::HashSet;
 
 use blossom_index::Note;
 
-use crate::{Hit, passage};
+use crate::Hit;
+use crate::parts::{bodies, whole};
 
 /// How many standard deviations above the average score the best of `n`
 /// notes must be, or nothing is close in meaning. The more notes, the
@@ -26,7 +27,7 @@ const NEAR_BEST: f32 = 0.6;
 /// … and be at least this far above the average.
 const STANDS_OUT: f32 = 1.0;
 
-/// Below this many scored notes the best can't stand out by much;
+/// Below this many scored parts the best can't stand out by much;
 /// [`STANDS_OUT`] alone decides.
 const FEW: usize = 8;
 
@@ -285,8 +286,12 @@ fn same_word(word: &str, other: &str) -> bool {
 
 /// For each of `tell`, whether the note holds it.
 fn held(note: &Note, tell: &[String]) -> Vec<bool> {
-    let text = passage(note);
-    let own: HashSet<String> = words(&text).collect();
+    held_in(&whole(note), tell)
+}
+
+/// For each of `tell`, whether `text` holds it.
+fn held_in(text: &str, tell: &[String]) -> Vec<bool> {
+    let own: HashSet<String> = words(text).collect();
     let lower = text.to_lowercase();
     tell.iter()
         .map(|w| {
@@ -316,16 +321,60 @@ pub fn absent_words(query: &str, notes: &[Note]) -> Vec<String> {
     tell
 }
 
+/// The line of the note's part `part` that says most about `query`: the
+/// one with most of the words that tell, else the first (S35 R1c). Empty
+/// for a note that is only its title.
+#[must_use]
+pub fn matching_lines(note: &Note, part: usize, query: &str) -> String {
+    let bodies = bodies(note);
+    let Some(body) = bodies.get(part) else {
+        return String::new();
+    };
+    let tell = telling(query);
+    let mut best = ("", 0);
+    for line in body.lines() {
+        let n = held_in(line, &tell).iter().filter(|h| **h).count();
+        if best.0.is_empty() || n > best.1 {
+            best = (line, n);
+        }
+    }
+    best.0.to_string()
+}
+
+/// How the scores of everything searched are spread, to tell what stands
+/// out from it.
+#[derive(Clone, Copy, Debug)]
+pub struct Spread {
+    count: usize,
+    mean: f32,
+    sd: f32,
+}
+
+impl Spread {
+    /// The spread of `scores`.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // counts of parts
+    pub fn of(scores: &[f32]) -> Spread {
+        let n = scores.len().max(1) as f32;
+        let mean = scores.iter().sum::<f32>() / n;
+        let sd = (scores.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / n).sqrt();
+        Spread {
+            count: scores.len(),
+            mean,
+            sd,
+        }
+    }
+}
+
 /// The hits worth showing, from `hits` of `notes` sorted best first: those
 /// holding every word that tells, then the others by meaning and words
 /// together. Empty when nothing stands out and no note has the words.
+/// `spread` is that of every part's score, not only of each note's best.
 #[must_use]
 #[allow(clippy::cast_precision_loss)] // counts of notes
-pub fn relevant(hits: &[Hit], notes: &[Note], query: &str) -> Vec<Hit> {
-    let count = hits.len();
-    let n = count.max(1) as f32;
-    let mean = hits.iter().map(|h| h.score).sum::<f32>() / n;
-    let sd = (hits.iter().map(|h| (h.score - mean).powi(2)).sum::<f32>() / n).sqrt();
+pub fn relevant(hits: &[Hit], spread: Spread, notes: &[Note], query: &str) -> Vec<Hit> {
+    let Spread { count, mean, sd } = spread;
+    let n = hits.len().max(1) as f32;
     let stands = |h: &Hit| {
         if sd > f32::EPSILON {
             (h.score - mean) / sd
@@ -338,7 +387,7 @@ pub fn relevant(hits: &[Hit], notes: &[Note], query: &str) -> Vec<Hit> {
         f32::NEG_INFINITY
     } else if count < FEW {
         STANDS_OUT
-    } else if best < best_stands_out(n) {
+    } else if best < best_stands_out(count as f32) {
         f32::INFINITY
     } else {
         (best * NEAR_BEST).max(STANDS_OUT)
@@ -402,10 +451,14 @@ mod tests {
         let mut hits: Vec<Hit> = scores
             .iter()
             .enumerate()
-            .map(|(index, &score)| Hit { index, score })
+            .map(|(index, &score)| Hit {
+                index,
+                score,
+                part: 0,
+            })
             .collect();
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-        relevant(&hits, notes, query)
+        relevant(&hits, Spread::of(scores), notes, query)
             .iter()
             .map(|h| h.index)
             .collect()

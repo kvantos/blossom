@@ -4,16 +4,17 @@
 //! candle (feature `builtin-model`, downloaded once by `download`), an
 //! OpenAI-compatible server ([`ServerEmbedder`]), or [`TestEmbedder`] for
 //! tests. [`Backend::from_config`] reads the choice from `[semantic]` and
-//! [`open_embedder`] makes the embedder. A [`VectorStore`] keeps one
-//! vector per distinct heading text, keyed by a hash of that text, in
+//! [`open_embedder`] makes the embedder. Notes are cut into
+//! [`Parts`]; a [`VectorStore`] keeps one vector per distinct part, keyed by
+//! a hash of its text, in
 //! `<index_dir>/semantic/<id>.bin`. Like the index, it is only a cache:
 //! delete it and [`VectorStore::sync`] rebuilds it from the notes.
 //!
-//! Keying by text rather than by position means inserting a heading only
-//! embeds that heading, and identical texts share one vector. Vectors are
+//! Keying by text rather than by position means a change only embeds the
+//! parts it touches, and identical texts share one vector. Vectors are
 //! stored normalised, so cosine similarity is a dot product; search is
 //! brute force over the candidate notes, which is fast enough for tens of
-//! thousands of headings.
+//! thousands of parts.
 
 #[cfg(feature = "builtin-model")]
 mod bert;
@@ -21,6 +22,7 @@ mod bert;
 mod download;
 mod model;
 pub mod ocr;
+mod parts;
 mod rank;
 mod server;
 mod store;
@@ -32,7 +34,6 @@ pub mod writing;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use blossom_index::Note;
 use blossom_vault::config::SemanticConfig;
 
 #[cfg(feature = "builtin-model")]
@@ -43,7 +44,8 @@ pub use download::{
     install_summary_from,
 };
 pub use model::{Model, ModelFile, Pooling};
-pub use rank::absent_words;
+pub use parts::Parts;
+pub use rank::{absent_words, matching_lines};
 pub use server::{DEFAULT_MODEL, DEFAULT_URL, ServerEmbedder, ServerSettings};
 pub use store::{Hit, Progress, SyncReport, VectorStore};
 #[cfg(feature = "builtin-model")]
@@ -234,27 +236,7 @@ impl From<std::io::Error> for SemanticError {
     }
 }
 
-/// How much of an imported file's text a passage takes (S20 R7), in
-/// characters: about what the models read of a passage anyway.
-const ATTACHMENT_CHARS: usize = 2000;
-
-/// The text embedded for a heading: its title and body, then the start of
-/// the text of a file it imported (S20 R7).
-#[must_use]
-pub fn passage(note: &Note) -> std::borrow::Cow<'_, str> {
-    let text = note.record.text.trim();
-    let extra = note.record.attachment_text.trim();
-    if extra.is_empty() {
-        return text.into();
-    }
-    let end = extra
-        .char_indices()
-        .nth(ATTACHMENT_CHARS)
-        .map_or(extra.len(), |(i, _)| i);
-    format!("{text}\n\n{}", &extra[..end]).into()
-}
-
-/// The store key for a passage.
+/// The store key for a part's text.
 #[must_use]
 pub fn text_hash(text: &str) -> u64 {
     fnv1a(text.as_bytes())

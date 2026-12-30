@@ -438,7 +438,7 @@ fn semantic_search_ranks_by_meaning_and_embeds_once() {
     assert!(out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
-        stderr.contains("embedding 4 headings with server-t"),
+        stderr.contains("embedding 4 parts of your notes with server-t"),
         "{stderr}"
     );
     let stdout = String::from_utf8(out.stdout).unwrap();
@@ -462,7 +462,7 @@ fn semantic_search_ranks_by_meaning_and_embeds_once() {
     )
     .unwrap();
     let out = env.run(&["search", "--semantic", "eat"]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("embedding 1 heading "));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("embedding 1 part "));
     // JSON adds the score.
     let json: serde_json::Value =
         serde_json::from_str(&env.ok(&["--json", "search", "--semantic", "bread"])).unwrap();
@@ -472,7 +472,7 @@ fn semantic_search_ranks_by_meaning_and_embeds_once() {
     env.ok(&["index", "--rebuild"]);
     assert!(!env.dir.path().join("index/semantic").exists());
     let out = env.run(&["search", "--semantic", "eat"]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("embedding 5 headings"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("embedding 5 parts"));
 }
 
 #[test]

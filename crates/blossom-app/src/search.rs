@@ -314,7 +314,13 @@ fn meaning_view<'a>(
         );
     }
     for n in shown {
-        parts.push(meaning_row(n, is_current(n, current), today));
+        let line = r
+            .notes
+            .iter()
+            .position(|o| std::ptr::eq(o, n))
+            .and_then(|i| r.lines.get(i));
+        let line = line.map_or("", String::as_str);
+        parts.push(meaning_row(n, line, is_current(n, current), today));
     }
 }
 
@@ -354,7 +360,7 @@ pub fn status_view(status: &Status) -> Option<Element<'_, Message>> {
         Status::Loading => note("Loading the model…".into()).into(),
         Status::Embedding { done, total } => column![
             note(format!(
-                "Reading your notes for meaning: {done} of {total} headings. \
+                "Reading your notes for meaning: {done} of {total} parts. \
                  Results get better as it goes."
             )),
             bar(
@@ -397,8 +403,14 @@ pub(crate) fn bar<'a>(done: u64, total: u64) -> Element<'a, Message> {
         .into()
 }
 
-/// A result by meaning: the heading, its file, and its first body line.
-fn meaning_row(n: &Note, current: bool, today: NaiveDate) -> Element<'_, Message> {
+/// A result by meaning: the heading, its file, and the line that says most
+/// about the query (S35 R1c).
+fn meaning_row<'a>(
+    n: &'a Note,
+    line: &str,
+    current: bool,
+    today: NaiveDate,
+) -> Element<'a, Message> {
     let r = &n.record;
     let mut title = row![].spacing(6).align_y(iced::Center);
     if let Some(k) = &r.keyword {
@@ -420,27 +432,27 @@ fn meaning_row(n: &Note, current: bool, today: NaiveDate) -> Element<'_, Message
     let mut chips = crate::app::note_chips(n, today);
     chips.push(text(r.path.as_str()).size(12).style(dim).into());
     let mut body = column![title, iced::widget::Row::from_vec(chips).spacing(6).wrap()].spacing(4);
-    if let Some(line) = first_line(&r.text) {
+    if let Some(line) = shortened(line) {
         body = body.push(text(line).size(12).style(dim));
     }
     button(body)
-        .on_press(Message::OpenHeading(r.path.clone(), r.heading))
+        .on_press(if r.is_intro() {
+            Message::OpenIntro(r.path.clone())
+        } else {
+            Message::OpenHeading(r.path.clone(), r.heading)
+        })
         .padding([3, 6])
         .width(Fill)
         .style(style::row(current))
         .into()
 }
 
-/// The first non-blank body line (`text` is the title, a newline, then the
-/// body), cut to [`SNIPPET`] characters.
-fn first_line(text: &str) -> Option<String> {
-    let line = text
-        .split_once('\n')?
-        .1
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())?;
-    if line.chars().count() <= SNIPPET {
+/// `line` cut to [`SNIPPET`] characters; `None` for an empty one.
+fn shortened(line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() {
+        None
+    } else if line.chars().count() <= SNIPPET {
         Some(line.to_string())
     } else {
         Some(format!(
@@ -710,6 +722,8 @@ mod tests {
                 progress: None,
                 text: String::new(),
                 attachment_text: String::new(),
+                parents: Vec::new(),
+                mail: String::new(),
             })
         };
         let notes = [

@@ -9384,6 +9384,7 @@ mod tests {
                     .map(blossom_index::Note::from)
                     .collect(),
                 scores: vec![0.8; notes],
+                lines: vec!["Columns: source, target, valid from".into(); notes],
                 absent: vec!["crosswalk".into()],
             }))));
             let theme = a.theme().unwrap();
