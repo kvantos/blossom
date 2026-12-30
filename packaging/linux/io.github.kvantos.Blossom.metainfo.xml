@@ -34,6 +34,13 @@
     <binary>blsm</binary>
   </provides>
   <releases>
+    <release version="0.6.3" date="2026-12-30">
+      <description>
+        <p>Import is in the top bar, next to Capture. Installing a summary
+        model from a folder says where each of its files comes from, with
+        links to download them.</p>
+      </description>
+    </release>
     <release version="0.6.2" date="2026-12-29">
       <description>
         <p>The Arch package asks only for what Blossom needs. Exporting a PDF
