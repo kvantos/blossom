@@ -874,6 +874,10 @@ impl App {
                 self.send(Request::DownloadModel);
                 return Task::none();
             }
+            Setting::Refresh => {
+                self.send(Request::RefreshMeaning);
+                return Task::none();
+            }
             Setting::Reset(section) => {
                 self.reset_section(section);
                 return Task::none();
@@ -9357,6 +9361,46 @@ mod tests {
             settings_panel::WritingSetting::Ready(lines),
         )));
         crate::snap::save("check-settings", &a.theme().unwrap(), a.view(), (1200, 800));
+    }
+
+    /// Results by meaning with a word no note has, and the button that
+    /// reads the notes again (S34 R1, R4).
+    #[test]
+    fn snap_meaning() {
+        let mut a = loaded("* Mapping\nThe columns we agreed on.\n* Tea\n");
+        let _ = a.update(Message::Mode(Mode::Light));
+        a.config.semantic.model = Some("server".into());
+        let query = "what is left for crosswalk task";
+        let _ = a.update(Message::SearchInput(query.into()));
+        let _ = a.update(Message::SearchMeaning(true));
+        for (notes, name) in [(1, "found"), (0, "nothing")] {
+            let doc = Document::parse("* Mapping\nColumns.\n", Keywords::default());
+            let _ = a.update(Message::Worker(Event::Search(Arc::new(SearchResults {
+                query: query.into(),
+                meaning: true,
+                notes: blossom_index::records("a.org", &doc, &Keywords::default(), 0)
+                    .into_iter()
+                    .take(notes)
+                    .map(blossom_index::Note::from)
+                    .collect(),
+                scores: vec![0.8; notes],
+                absent: vec!["crosswalk".into()],
+            }))));
+            let theme = a.theme().unwrap();
+            crate::snap::save(&format!("meaning-{name}"), &theme, a.view(), (1200, 400));
+        }
+        let _ = a.update(Message::Setting(Setting::Open));
+        let _ = a.update(Message::Setting(Setting::Section(
+            crate::settings_panel::Section::Search,
+        )));
+        crate::snap::save(
+            "meaning-settings",
+            &a.theme().unwrap(),
+            a.view(),
+            (1200, 1000),
+        );
+        // Pressing it is safe with no notes folder's worker running.
+        let _ = a.update(Message::Setting(Setting::Refresh));
     }
 
     /// The panel with a picture's text, and the note's toolbar.

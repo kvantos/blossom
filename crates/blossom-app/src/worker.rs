@@ -195,6 +195,9 @@ pub enum Request {
     CancelDownload,
     /// Try search by meaning again after it failed.
     RetryMeaning,
+    /// Read every note again, for the index and for search by meaning
+    /// (S34 R1).
+    RefreshMeaning,
     /// Send the refile targets.
     Targets,
     /// Run a file operation, after writing waiting saves.
@@ -771,6 +774,17 @@ fn handle_op(o: &mut Open, request: Request, loaded: Option<&str>, emit: &mut dy
             }
             emit_search(o, emit);
         }
+        Request::RefreshMeaning => {
+            write_due(o, far_future(), emit);
+            if let Err(e) = o.index.clear() {
+                emit(Event::Error(e.to_string()));
+            }
+            start_meaning(o);
+            after_change(o, &[], loaded, emit);
+            if let Some(m) = &o.meaning {
+                m.send(meaning::In::Refresh);
+            }
+        }
         Request::Targets => emit(Event::Targets(Arc::new(targets(o)))),
         Request::Run(op) => {
             write_due(o, far_future(), emit);
@@ -1102,6 +1116,8 @@ pub struct SearchResults {
     pub notes: Vec<Note>,
     /// By meaning: each note's similarity, higher is closer.
     pub scores: Vec<f32>,
+    /// By meaning: words of the query that no note has (S34 R4).
+    pub absent: Vec<String>,
 }
 
 fn emit_search(o: &mut Open, emit: &mut dyn FnMut(Event)) {
@@ -2104,6 +2120,38 @@ about the milk run
             Event::Search(r) if !r.meaning => Some(()),
             _ => None,
         });
+    }
+
+    #[test]
+    fn refresh_reads_every_note_again() {
+        // S34 R1.
+        let dir = tempfile::tempdir().unwrap();
+        let h = opened_with(
+            dir.path(),
+            &[("m.org", "* Groceries\nmilk and bread\n* Fix the bicycle\n")],
+            SemanticConfig {
+                model: Some("server".into()),
+                server: Some(embed_server()),
+                server_model: Some("t".into()),
+                ..SemanticConfig::default()
+            },
+        );
+        let embedded = |h: &Harness| {
+            h.wait(|e| match e {
+                Event::Meaning(meaning::Status::Embedding { done: 2, total: 2 }) => Some(()),
+                Event::Meaning(meaning::Status::Failed(e)) => panic!("{e}"),
+                _ => None,
+            });
+        };
+        // Before any search, and again when every vector is there.
+        for _ in 0..2 {
+            h.send(Request::RefreshMeaning);
+            embedded(&h);
+            wait_ready(&h);
+        }
+        assert!(dir.path().join("index/semantic/server-t.bin").exists());
+        by_meaning(&h, "bread");
+        assert_eq!(meaning_titles(&h)[0], "Groceries");
     }
 
     #[test]

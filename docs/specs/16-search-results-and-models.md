@@ -1,6 +1,6 @@
 # S16 Search by meaning: relevance, results view, more models
 
-Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S09](09-search.md).
+Status: **Done** (from inbox, 2026-11-27; built 2026-11-28). Builds on [S09](09-search.md). R2 and R3 changed by [S34](34-search-by-meaning-2.md).
 
 ## Goal
 Search by meaning finds what you meant and leaves out what's unrelated. You can go back and forth between the results and the notes, and use models other than the two built in.

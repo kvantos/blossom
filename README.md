@@ -113,6 +113,11 @@ blsm search --semantic t.work how did the budget meeting go   # filters still na
 and changed headings are read, and a search takes a fraction of a second.
 Everything runs on your computer.
 
+You can type a question as you would ask it ("what is left for the crosswalk
+task"): notes with the words that matter come first, and Blossom says when no
+note has them. If something seems to be missing from the results, **Settings →
+Search by meaning → Read all notes again** starts over.
+
 #### Choosing a model
 
 **Settings → Search by meaning** lists the models, or set `model` under

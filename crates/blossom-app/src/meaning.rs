@@ -138,6 +138,8 @@ pub enum In {
     Download,
     /// Try again after a failure.
     Retry,
+    /// Throw every vector away and make them again (S34 R1).
+    Refresh,
     /// Save the vectors now, then answer (the app is closing).
     Save(Sender<()>),
 }
@@ -171,6 +173,7 @@ impl Meaning {
             notes: None,
             ask: None,
             answered: true,
+            refresh: false,
             blocked: false,
             status: None,
             last_progress: None,
@@ -201,6 +204,7 @@ impl Drop for Meaning {
 }
 
 #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // no downloads
+#[allow(clippy::struct_excessive_bools)] // independent switches
 struct State {
     backend: Result<Backend, String>,
     data_dir: Option<PathBuf>,
@@ -213,6 +217,8 @@ struct State {
     ask: Option<Ask>,
     /// Whether the current ask has been answered with the current vectors.
     answered: bool,
+    /// Every vector is to be made again, once the model is loaded.
+    refresh: bool,
     /// Waiting for the user: to download the model, or to retry.
     blocked: bool,
     /// The last status sent.
@@ -256,6 +262,9 @@ impl State {
         if self.blocked || self.notes.is_none() {
             return false;
         }
+        if self.refresh {
+            return true;
+        }
         match (&self.embedder, &self.store) {
             (Some(_), Some(store)) => {
                 (self.ask.is_some() && !self.answered)
@@ -278,6 +287,10 @@ impl State {
             In::Retry => {
                 self.blocked = false;
                 self.answered = false;
+            }
+            In::Refresh => {
+                self.refresh = true;
+                self.blocked = false;
             }
             In::Save(done) => {
                 self.save();
@@ -302,6 +315,15 @@ impl State {
         if self.embedder.is_none() {
             self.load();
             return;
+        }
+        if std::mem::take(&mut self.refresh)
+            && let Some(store) = &mut self.store
+        {
+            store.clear();
+            self.embedded = 0;
+            self.dirty = true;
+            // Said even when there is nothing to read.
+            self.status = None;
         }
         if self.ask.is_some() && !self.answered {
             self.answer();
@@ -462,6 +484,7 @@ impl State {
                         .map(|h| ask.candidates[h.index].clone())
                         .collect(),
                     scores: hits.iter().map(|h| h.score).collect(),
+                    absent: blossom_semantic::absent_words(&ask.words, &ask.candidates),
                 };
                 (self.out)(Event::Search(Arc::new(results)));
             }

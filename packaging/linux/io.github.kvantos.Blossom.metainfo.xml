@@ -39,6 +39,9 @@
         <p>Import is in the top bar, next to Capture. Installing a summary
         model from a folder says where each of its files comes from, with
         links to download them.</p>
+        <p>Search by meaning understands questions, no longer lists unrelated
+        notes when nothing matches, and can read all notes again. Bold and
+        italic text in imported emails is written the way Org reads it.</p>
       </description>
     </release>
     <release version="0.6.2" date="2026-12-29">

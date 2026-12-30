@@ -50,6 +50,8 @@ Each spec has these parts: a header with Status and links, then **Goal**, **Requ
 | [S31](31-pictures-in-notes.md) | Pictures in notes: insert, read text, share | Done | inbox 2026-12-29 |
 | [S32](32-export.md) | Export a heading as Markdown or PDF | Done | inbox 2026-12-29 |
 | [S33](33-writing-check.md) | Spelling, grammar and style, through OfflineGloss | Done | inbox 2026-12-29 |
+| [S34](34-search-by-meaning-2.md) | Search by meaning: questions, honest results, refresh | Done | user 2026-12-30 |
+| [S35](35-answers-from-notes.md) | Answers from your notes | Draft | user 2026-12-30 |
 
 ## Suggested order for the drafts
 2026-12-29: S26 to S33 in number order, for 0.6.0. S27, S30 and S33 start with a try-out.

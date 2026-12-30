@@ -21,6 +21,7 @@ mod bert;
 mod download;
 mod model;
 pub mod ocr;
+mod rank;
 mod server;
 mod store;
 #[cfg(feature = "builtin-model")]
@@ -42,6 +43,7 @@ pub use download::{
     install_summary_from,
 };
 pub use model::{Model, ModelFile, Pooling};
+pub use rank::absent_words;
 pub use server::{DEFAULT_MODEL, DEFAULT_URL, ServerEmbedder, ServerSettings};
 pub use store::{Hit, Progress, SyncReport, VectorStore};
 #[cfg(feature = "builtin-model")]

@@ -433,6 +433,8 @@ pub enum Setting {
     Installed(Result<String, String>),
     /// Open the model's folder in the file manager.
     ShowModelFolder,
+    /// Read every note again for search by meaning (S34 R1).
+    Refresh,
     /// Put the shown section back to its defaults (S10 R9).
     Reset(Section),
     /// The Import section (S20).
@@ -984,6 +986,10 @@ fn search_section<'a>(p: &'a Panel, s: &SearchState<'a>) -> Element<'a, Message>
         }
         None => {}
     }
+    if s.vault_open && (s.downloaded || needs_no_download(s.model)) {
+        parts.push(heading("Your notes"));
+        parts.push(refresh(s));
+    }
     parts.push(heading("Search history"));
     parts.push(
         row![
@@ -1004,6 +1010,43 @@ fn search_section<'a>(p: &'a Panel, s: &SearchState<'a>) -> Element<'a, Message>
         .into(),
     );
     Column::with_children(parts).spacing(10).into()
+}
+
+/// Whether the chosen model needs no download from Blossom.
+fn needs_no_download(m: Option<ModelChoice>) -> bool {
+    matches!(m, Some(ModelChoice::Server | ModelChoice::Custom))
+}
+
+/// Reading every note again (S34 R1), and how far that is.
+fn refresh<'a>(s: &SearchState<'a>) -> Element<'a, Message> {
+    let busy = matches!(
+        s.status,
+        Some(Status::Downloading { .. } | Status::Loading | Status::Embedding { .. })
+    );
+    let mut parts: Vec<Element<'a, Message>> = Vec::new();
+    // A built-in model's progress already shows under the models.
+    if needs_no_download(s.model)
+        && let Some(e) = s.status.and_then(search::status_view)
+    {
+        parts.push(e);
+    }
+    parts.push(
+        button(text("Read all notes again").size(13))
+            .on_press_maybe((!busy).then(|| send(Setting::Refresh)))
+            .padding([4, 12])
+            .style(crate::style::outline)
+            .into(),
+    );
+    parts.push(
+        text(
+            "New and changed notes are read by themselves. This starts over, in case \
+             something is missing from the results; with many notes it takes a while.",
+        )
+        .size(12)
+        .style(dim)
+        .into(),
+    );
+    Column::with_children(parts).spacing(8).into()
 }
 
 /// How imported files get their summaries (S20 R15).

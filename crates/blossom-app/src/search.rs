@@ -284,9 +284,13 @@ fn meaning_view<'a>(
         return;
     }
     let Some(r) = results else { return };
+    let reading = matches!(status, Some(Status::Loading | Status::Embedding { .. }));
+    if !reading && let Some(line) = absent_line(&r.absent) {
+        parts.push(text(line).size(13).into());
+    }
     if r.notes.is_empty() {
         // While reading, the status above says so; results follow.
-        if !matches!(status, Some(Status::Loading | Status::Embedding { .. })) {
+        if !reading {
             let words = Query::parse(input).split_text().0;
             parts.push(
                 text(format!(
@@ -371,6 +375,16 @@ pub fn status_view(status: &Status) -> Option<Element<'_, Message>> {
         .into(),
     };
     Some(panel)
+}
+
+/// Says which words of the query no note has (S34 R4).
+fn absent_line(absent: &[String]) -> Option<String> {
+    let quoted: Vec<String> = absent.iter().map(|w| format!("“{w}”")).collect();
+    match quoted.as_slice() {
+        [] => None,
+        [one] => Some(format!("No note has the word {one}.")),
+        many => Some(format!("No note has the words {}.", many.join(", "))),
+    }
 }
 
 /// A thin progress bar at `done` of `total`.

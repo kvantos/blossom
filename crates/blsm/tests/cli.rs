@@ -450,10 +450,10 @@ fn semantic_search_ranks_by_meaning_and_embeds_once() {
     );
     // Vectors are kept: nothing to embed the second time.
     let out = env.run(&["search", "--semantic", "eat"]);
-    assert!(
-        out.stderr.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    // The word itself is in no note, which is said (S34 R4).
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "blsm: no note has: eat\n"
     );
     // Only a new heading is embedded.
     fs::write(

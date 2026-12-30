@@ -334,6 +334,7 @@ mod tests {
     /// model (`multilingual`, `english-mini`, …; default `english`).
     #[test]
     #[ignore = "needs the downloaded model"]
+    #[allow(clippy::too_many_lines)] // mostly the notes and questions
     fn relevance_set() {
         use std::ops::ControlFlow;
 
@@ -373,6 +374,14 @@ Every evening while it is hot.
 We agreed on the budget and the next steps.
 * TODO Back up the laptop
 Copy the photos to the external disk.
+* Crosswalk mapping
+Map the old codes to the new ones. Columns: source_code, target_code, valid_from.
+* TODO Crosswalk: remaining work
+Load the 2025 file, check duplicates, send to Anna for review.
+* Data warehouse release
+Deploy on Friday, then watch the nightly job.
+* Interview with the new analyst
+Ask about SQL and reporting.
 ";
         let doc = Document::parse(org, Keywords::default());
         let notes: Vec<Note> = records("a.org", &doc, &Keywords::default(), 0)
@@ -383,7 +392,7 @@ Copy the photos to the external disk.
         store
             .sync(&e, &notes, 16, &mut |_| ControlFlow::Continue(()))
             .unwrap();
-        let cases: [(&str, &[&str], &[&str]); 5] = [
+        let cases: [(&str, &[&str], &[&str]); 10] = [
             (
                 "diagram",
                 &["Draw the architecture diagram"],
@@ -408,6 +417,33 @@ Copy the photos to the external disk.
                 "vacation",
                 &["Holiday plans"],
                 &["Back up the laptop", "Meeting notes"],
+            ),
+            // Questions (S34 R2) …
+            (
+                "what is left for crosswalk task",
+                &["Crosswalk: remaining work", "Crosswalk mapping"],
+                &["Groceries", "Call the dentist", "Pay the rent"],
+            ),
+            (
+                "what columns did we agree on for the crosswalk",
+                &["Crosswalk mapping"],
+                &["Groceries", "Fix the bicycle", "Holiday plans"],
+            ),
+            (
+                "when is the data warehouse deployed",
+                &["Data warehouse release"],
+                &["Groceries", "Call the dentist"],
+            ),
+            // … and ones no note answers (R3).
+            (
+                "who won the football match",
+                &[],
+                &["Groceries", "Pay the rent", "Reading list", "Holiday plans"],
+            ),
+            (
+                "guitar chords",
+                &[],
+                &["Groceries", "Pay the rent", "Reading list", "Holiday plans"],
             ),
         ];
         for (query, must, must_not) in cases {

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use blossom_index::Note;
 
+use crate::rank::relevant;
 use crate::{Embedder, SemanticError, passage, text_hash};
 
 const MAGIC: &[u8; 4] = b"BLSV";
@@ -58,58 +59,6 @@ pub struct Hit {
     pub index: usize,
     /// Similarity; higher is closer.
     pub score: f32,
-}
-
-/// How far above the average score, in standard deviations, a note must
-/// be to count as close in meaning (spec S16 R2).
-const STANDS_OUT: f32 = 1.0;
-
-/// Below this many scored notes there is no telling close from far, so
-/// all are kept.
-const TOO_FEW: usize = 4;
-
-/// The hits worth showing, from `hits` sorted best first (spec S16 R2, R3).
-///
-/// Embedding models score any two texts as somewhat alike: with
-/// `multilingual-e5-small` every heading of a notes folder scored between
-/// 0.77 and 0.81 for "diagram". A fixed number of results therefore fills
-/// up with unrelated notes. So a note is kept when its score stands out
-/// from the others (at least [`STANDS_OUT`] standard deviations above
-/// their average) or when it holds every query word. Those holding the
-/// words come first, so a note saying "diagram" never ranks below one
-/// that doesn't.
-#[must_use]
-pub fn relevant(hits: Vec<Hit>, notes: &[Note], query: &str) -> Vec<Hit> {
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|w| {
-            w.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        })
-        .filter(|w| w.chars().count() >= 2)
-        .collect();
-    let has_words = |h: &Hit| {
-        !words.is_empty()
-            && notes.get(h.index).is_some_and(|n| {
-                let text = passage(n).to_lowercase();
-                words.iter().all(|w| text.contains(w.as_str()))
-            })
-    };
-    #[allow(clippy::cast_precision_loss)]
-    let n = hits.len() as f32;
-    let mean = hits.iter().map(|h| h.score).sum::<f32>() / n.max(1.0);
-    let sd = (hits.iter().map(|h| (h.score - mean).powi(2)).sum::<f32>() / n.max(1.0)).sqrt();
-    let judge = hits.len() >= TOO_FEW && sd > f32::EPSILON;
-    let (mut first, mut rest): (Vec<Hit>, Vec<Hit>) = (Vec::new(), Vec::new());
-    for h in hits {
-        if has_words(&h) {
-            first.push(h);
-        } else if !judge || (h.score - mean) / sd >= STANDS_OUT {
-            rest.push(h);
-        }
-    }
-    first.extend(rest);
-    first
 }
 
 impl VectorStore {
@@ -166,6 +115,11 @@ impl VectorStore {
             file: None,
             vectors: HashMap::new(),
         }
+    }
+
+    /// Drops every vector, so the next sync makes them all again (S34 R1).
+    pub fn clear(&mut self) {
+        self.vectors.clear();
     }
 
     /// Number of vectors.
@@ -237,7 +191,7 @@ impl VectorStore {
     }
 
     /// Notes close in meaning to `query`, at most `limit`: those holding
-    /// every query word first, then the rest by similarity (see
+    /// the query's words first, then the rest by similarity (see
     /// [`relevant`]). Notes without a vector (not synced yet) are left out.
     ///
     /// # Errors
@@ -261,7 +215,7 @@ impl VectorStore {
             })
             .collect();
         hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.index.cmp(&b.index)));
-        let mut hits = relevant(hits, notes, query);
+        let mut hits = relevant(&hits, notes, query);
         hits.truncate(limit);
         Ok(hits)
     }
@@ -438,12 +392,12 @@ mod tests {
         let scores = [
             0.813, 0.809, 0.784, 0.784, 0.784, 0.783, 0.782, 0.777, 0.771, 0.767, 0.766,
         ];
-        let hits = scores
+        let hits: Vec<Hit> = scores
             .iter()
             .enumerate()
             .map(|(index, &score)| Hit { index, score })
             .collect();
-        let order: Vec<usize> = relevant(hits, &ns, "diagram")
+        let order: Vec<usize> = relevant(&hits, &ns, "diagram")
             .iter()
             .map(|h| h.index)
             .collect();
@@ -460,7 +414,7 @@ mod tests {
                 score: 0.1,
             },
         ];
-        assert_eq!(relevant(few, &ns, "zzz").len(), 2);
+        assert_eq!(relevant(&few, &ns, "zzz").len(), 2);
     }
 
     fn sync(store: &mut VectorStore, e: &dyn Embedder, notes: &[Note]) -> SyncReport {

@@ -40,6 +40,10 @@ pub fn search(s: &Session, query: &str, limit: usize) -> Result<(), Box<dyn Erro
     embed_all(&mut store, embedder.as_ref(), &s.index.all()?)?;
     let candidates = s.index.search(&filter, &s.ctx)?;
     let hits = store.search(embedder.as_ref(), &words, &candidates, limit)?;
+    let absent = blossom_semantic::absent_words(&words, &candidates);
+    if !absent.is_empty() {
+        eprintln!("blsm: no note has: {}", absent.join(", "));
+    }
     let ranked: Vec<(f32, &Note)> = hits
         .iter()
         .map(|h| (h.score, &candidates[h.index]))
