@@ -4,7 +4,7 @@
 use chrono::{FixedOffset, Local, NaiveDateTime, TimeZone};
 use mail_parser::{AddressList, MessageParser, PartKind};
 
-use crate::{Attachment, html};
+use crate::{Attachment, emphasis, html};
 
 /// What an email holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +123,8 @@ pub fn plain(text: &str) -> String {
             out.push_str(if blank > 0 { "\n\n" } else { "\n" });
         }
         blank = 0;
+        let label = emphasis::label_line(line);
+        let line = label.as_deref().unwrap_or(line);
         if html::makes_heading(line) {
             out.push(' ');
         }
@@ -193,6 +195,26 @@ JVBERi0xLjQK\r\n\
         assert_eq!(e.attachments.len(), 1);
         assert_eq!(e.attachments[0].name, "contract-v2.pdf");
         assert_eq!(e.attachments[0].bytes, b"%PDF-1.4\n");
+    }
+
+    #[test]
+    fn gmail_labels_in_plain_text() {
+        // S20 R1a.
+        assert_eq!(
+            plain("*From: *Sergey <s@x.org>\n> *Sent:*Monday\n*To:* Anna\n*Cc: *"),
+            "*From:* Sergey <s@x.org>\n> *Sent:* Monday\n*To:* Anna\n*Cc:*"
+        );
+        // Anything else stays as it was written.
+        for same in [
+            "2 * 3: *x",
+            "*bold* text",
+            "*a *b",
+            " * one: *two",
+            "*x",
+            "a *b: *c",
+        ] {
+            assert_eq!(plain(same), same);
+        }
     }
 
     #[test]

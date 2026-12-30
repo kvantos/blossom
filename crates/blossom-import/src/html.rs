@@ -6,6 +6,8 @@
 
 use std::fmt::Write as _;
 
+use crate::emphasis::{self, Style};
+
 /// `html` as Org text: blocks separated by blank lines, no trailing blank
 /// line. No line starts with `*`, so the text never makes headings.
 #[must_use]
@@ -209,11 +211,13 @@ struct Writer {
     links: Vec<(String, usize)>,
     /// A table row's cells.
     cells: Option<Vec<String>>,
+    /// How many tags of each [`Style`] are open.
+    styles: [usize; 3],
 }
 
 impl Writer {
     fn text(&mut self, raw: &str) {
-        let decoded = entities(raw);
+        let decoded = entities(raw).replace(emphasis::is_mark, "");
         if self.pre {
             for (i, part) in decoded.split('\n').enumerate() {
                 if i > 0 {
@@ -243,14 +247,9 @@ impl Writer {
         }
     }
 
-    fn mark(&mut self, m: &str) {
-        self.line.push_str(m);
-    }
-
     /// Ends the line being built (if any).
     fn end_line(&mut self) {
-        let line = std::mem::take(&mut self.line);
-        self.links_restart();
+        let line = self.take_line();
         let line = line.trim_end();
         if line.is_empty() && !self.pre {
             return;
@@ -267,6 +266,23 @@ impl Writer {
         }
         self.out.push_str(&text);
         self.out.push('\n');
+    }
+
+    /// The line so far as Org text; the next one starts with the styles
+    /// still open (S20 R1a).
+    fn take_line(&mut self) -> String {
+        let line = std::mem::take(&mut self.line);
+        for s in Style::ALL {
+            if self.styles[s as usize] > 0 {
+                self.line.push(s.open());
+            }
+        }
+        self.links_restart();
+        if self.pre {
+            line.replace(emphasis::is_mark, "")
+        } else {
+            emphasis::resolve(&line)
+        }
     }
 
     /// Ends the block: the line, then a blank line (not right after a
@@ -290,16 +306,15 @@ impl Writer {
             ("p" | "div" | "table" | "section" | "article" | "center", _) => self.end_block(),
             ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
                 self.end_block();
-                self.mark("*");
+                self.emphasis(Style::Bold, false);
             }
             ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", true) => {
-                self.line = self.line.trim_end().to_string();
-                self.mark("*");
+                self.emphasis(Style::Bold, true);
                 self.end_block();
             }
-            ("b" | "strong", _) => self.emphasis('*'),
-            ("i" | "em", _) => self.emphasis('/'),
-            ("code" | "tt", _) if !self.pre => self.emphasis('~'),
+            ("b" | "strong", closing) => self.emphasis(Style::Bold, closing),
+            ("i" | "em", closing) => self.emphasis(Style::Italic, closing),
+            ("code" | "tt", closing) => self.emphasis(Style::Code, closing),
             ("pre", false) => {
                 self.end_block();
                 self.out.push_str("#+begin_example\n");
@@ -333,7 +348,11 @@ impl Writer {
                     }
                     _ => "- ".to_string(),
                 };
-                self.line.push_str(&bullet);
+                // In front of the styles still open; links start after it.
+                self.line.insert_str(0, &bullet);
+                for link in &mut self.links {
+                    link.1 += bullet.len();
+                }
             }
             ("blockquote", false) => {
                 self.end_block();
@@ -374,21 +393,28 @@ impl Writer {
     /// In a table row, the text so far is the last cell's.
     fn end_cell(&mut self) {
         if self.cells.is_some() {
-            let text = std::mem::take(&mut self.line).trim().replace('|', "¦");
-            self.links_restart();
+            let text = self.take_line().trim().replace('|', "¦");
             if let Some(cells) = &mut self.cells {
                 cells.push(text);
             }
         }
     }
 
-    fn emphasis(&mut self, m: char) {
-        // Org needs the marker against a word: opening after a space or at
-        // the start, closing before one.
-        if self.line.ends_with(' ') && self.line.trim_end().ends_with(m) {
-            return;
+    /// A style's tag. Only the outermost of one style counts, and an end
+    /// without a start is nothing.
+    fn emphasis(&mut self, style: Style, closing: bool) {
+        let open = &mut self.styles[style as usize];
+        if closing {
+            if *open == 1 {
+                self.line.push(style.close());
+            }
+            *open = open.saturating_sub(1);
+        } else {
+            if *open == 0 {
+                self.line.push(style.open());
+            }
+            *open += 1;
         }
-        self.line.push(m);
     }
 
     /// The line was flushed: open links' labels go on from the new line's
@@ -407,9 +433,23 @@ impl Writer {
         while !self.line.is_char_boundary(start) {
             start -= 1;
         }
-        let label = self.line[start..].trim().to_string();
-        self.line.truncate(start);
+        let inside = self.line.split_off(start);
+        // Styles that end or start inside the link do so around it.
+        let net = Style::ALL.map(|s| (s, emphasis::net(&inside, s)));
+        let words = inside.replace(emphasis::is_mark, "").trim().to_string();
+        let href = href.replace(emphasis::is_mark, "");
         let href = href.trim();
+        // An address as its own label needs none, bold or not.
+        let label = if self.pre || words == href {
+            words
+        } else {
+            emphasis::resolve(&inside)
+        };
+        for (s, n) in net {
+            if n < 0 {
+                self.line.push(s.close());
+            }
+        }
         let link = if href.is_empty() || href.starts_with("javascript:") {
             label
         } else if label.is_empty() || label == href {
@@ -421,6 +461,11 @@ impl Writer {
             self.line.push(' ');
         }
         self.line.push_str(&link);
+        for (s, n) in net {
+            if n > 0 {
+                self.line.push(s.open());
+            }
+        }
     }
 
     fn finish(mut self) -> String {
@@ -482,8 +527,70 @@ mod tests {
     }
 
     #[test]
+    fn labels_are_bold_without_their_space() {
+        // S20 R1a: the header of a forwarded email, as Outlook, Apple Mail
+        // and others write it.
+        for html in [
+            "<b>From: </b>Sergey",
+            "<b>From:</b> Sergey",
+            "<b>From:</b>Sergey",
+            "<b>From:&nbsp;</b><span>Sergey</span>",
+            "<b><span>From:</span></b><span> Sergey</span>",
+            "<b> From:</b>\n Sergey",
+            "<strong><b>From: </b></strong>Sergey",
+        ] {
+            assert_eq!(to_org(html), "*From:* Sergey", "{html}");
+        }
+        assert_eq!(
+            to_org(
+                "<p><b>From: </b>Anna<br><b>Sent: </b>Monday 12:30<br><b>To: </b><a href=\"mailto:s@x\">Sergey</a></p>"
+            ),
+            "*From:* Anna\n*Sent:* Monday 12:30\n*To:* [[mailto:s@x][Sergey]]"
+        );
+        assert_eq!(
+            to_org("<table><tr><td><b>From: </b></td><td>Anna</td></tr></table>"),
+            "| *From:* | Anna |"
+        );
+    }
+
+    #[test]
+    fn emphasis_org_can_read() {
+        // S20 R1a.
+        for (html, org) in [
+            // Over a line break: each line on its own.
+            ("<b>one<br>two</b> three", "*one*\n*two* three"),
+            ("<b>a<br></b>b", "*a*\nb"),
+            // Part of a word can't be; no space is put into it.
+            ("un<b>like</b>ly", "unlikely"),
+            ("12:<b>30</b>, <b>12:</b>30", "12:30, 12:30"),
+            // Nothing in it.
+            ("a<b></b> <b> </b>b", "a b"),
+            // One in another, and in the wrong order.
+            ("<b>a <i>b</i></b> c", "*a /b/* c"),
+            ("<i><b>a</b> b</i> c", "/*a* b/ c"),
+            ("<b>a <i>b</b> c</i>", "*a b* c"),
+            ("<b>a</b> <b>b</b>", "*a* *b*"),
+            ("<b>a </b><b>b</b>", "*a b*"),
+            ("<b>run <code>x <i>y</i></code></b>.", "*run ~x y~*."),
+            // Around and across a link, a heading, a list and code.
+            ("<b><a href=\"u\">x</a></b> y", "*[[u][x]]* y"),
+            ("<a href=\"u\"><b>x</b></a> y", "[[u][*x*]] y"),
+            ("<h2><b>Title </b></h2>x", "*Title*\n\nx"),
+            ("<b><ul><li>x</li><li>y</li></ul></b>", "- *x*\n- *y*"),
+            (
+                "<pre>a <b>b</b></pre>",
+                "#+begin_example\na b\n#+end_example",
+            ),
+            ("(<i>x</i>), <i>and/or</i>!", "(/x/), /and/or/!"),
+            ("a&#1;b</b>", "ab"),
+        ] {
+            assert_eq!(to_org(html), org, "{html}");
+        }
+    }
+
+    #[test]
     fn broken_html_is_still_read() {
-        assert_eq!(to_org("a < b and <b>c"), "a < b and *c");
+        assert_eq!(to_org("a < b and <b>c"), "a < b and *c*");
         assert!(makes_heading("* x") && makes_heading("**") && !makes_heading("*bold*"));
         assert_eq!(to_org("<p>x<!-- y --></p><p"), "x");
         assert_eq!(to_org("&#x263A; &#9731; &bogus; &"), "☺ ☃ &bogus; &");

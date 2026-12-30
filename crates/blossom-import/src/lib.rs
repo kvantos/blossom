@@ -5,6 +5,7 @@
 pub mod doc;
 pub mod document;
 pub mod email;
+mod emphasis;
 pub mod html;
 pub mod scan;
 
