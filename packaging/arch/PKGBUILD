@@ -11,6 +11,8 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/kvantos/blossom"
 license=('MIT')
 depends=('glibc' 'libgcc' 'libxkbcommon')
+# For llama.cpp's official build, below.
+depends_x86_64=('libgomp' 'libstdc++' 'openssl-3')
 optdepends=(
   'vulkan-icd-loader: GPU rendering with Vulkan'
   'mesa: GPU rendering with OpenGL'
@@ -20,10 +22,16 @@ optdepends=(
   'libxi: X11 sessions'
   'libxrandr: X11 sessions'
 )
-makedepends=('cargo' 'make')
+makedepends=('cargo' 'curl' 'make')
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/kvantos/blossom/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
+# llama.cpp's server, which runs the summary and answer models; the version
+# and checksum are those of scripts/llama.sh.
+_llama=llama-b13842-bin-ubuntu-vulkan-x64.tar.gz
+source_x86_64=("https://github.com/ggml-org/llama.cpp/releases/download/b13842/$_llama")
+sha256sums_x86_64=('0a772665022f125b53fbbdbeec3c20e70b6cc033e94c3af75eddfba43e530495')
+noextract=("$_llama")
 
 prepare() {
   cd "$pkgname-$pkgver"
@@ -36,6 +44,7 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   make build CARGO_FLAGS=--frozen
+  LLAMA_FILE="$srcdir/$_llama" make llama
 }
 
 check() {

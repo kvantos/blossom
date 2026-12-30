@@ -1119,6 +1119,8 @@ pub struct SearchResults {
     pub lines: Vec<String>,
     /// By meaning: words of the query that no note has (S34 R4).
     pub absent: Vec<String>,
+    /// By meaning: what an answer can be made from (S35).
+    pub ground: crate::answers::Ground,
 }
 
 fn emit_search(o: &mut Open, emit: &mut dyn FnMut(Event)) {

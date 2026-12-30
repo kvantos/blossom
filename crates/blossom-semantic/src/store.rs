@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use blossom_index::Note;
 
-use crate::rank::{Spread, relevant};
+use crate::rank::{Spread, closest_parts, relevant};
 use crate::{Embedder, Parts, SemanticError};
 
 const MAGIC: &[u8; 4] = b"BLSV";
@@ -49,6 +49,15 @@ pub struct SyncReport {
     pub removed: usize,
     /// Passages still without a vector (the sync was stopped early).
     pub left: usize,
+}
+
+/// A part to answer from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Passage {
+    /// Whose part, and which.
+    pub hit: Hit,
+    /// Its text, with the line saying where it is on top.
+    pub text: String,
 }
 
 /// A search result: a note (by its position in the slice searched) and its
@@ -190,6 +199,41 @@ impl VectorStore {
         }
         report.left = total - report.added;
         Ok(report)
+    }
+
+    /// The `limit` parts closest to `query`, best first, several of one note
+    /// if they are: what an answer is written from (S35 R2).
+    ///
+    /// # Errors
+    ///
+    /// When the query can't be embedded.
+    pub fn passages(
+        &self,
+        embedder: &dyn Embedder,
+        query: &str,
+        notes: &[Note],
+        limit: usize,
+    ) -> Result<Vec<Passage>, SemanticError> {
+        let q = self.normalised(embedder.embed_query(query)?)?;
+        let parts = Parts::of(notes);
+        let mut found = Vec::with_capacity(parts.all().len());
+        for index in 0..parts.notes() {
+            for (part, (hash, text)) in parts.note(index).iter().enumerate() {
+                if let Some(v) = self.vectors.get(hash) {
+                    let score = v.iter().zip(&q).map(|(a, b)| a * b).sum();
+                    found.push((Hit { index, score, part }, text.as_str()));
+                }
+            }
+        }
+        let mut best = closest_parts(&found, query);
+        best.truncate(limit);
+        Ok(best
+            .into_iter()
+            .map(|(hit, text)| Passage {
+                hit,
+                text: text.to_string(),
+            })
+            .collect())
     }
 
     /// Notes close in meaning to `query`, at most `limit`: those holding

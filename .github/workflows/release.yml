@@ -65,6 +65,11 @@ jobs:
         run: make dist
       - name: Debian package
         run: make deb && dpkg-deb --info dist/*.deb && dpkg-deb --contents dist/*.deb
+      # On a bare system, with only what the package asks for.
+      - name: Check that llama.cpp runs
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./dist/*.deb
+          /usr/lib/blossom/llama/llama-server --version
       - name: AppImage
         run: |
           curl -fsSL -o /usr/local/bin/appimagetool "$APPIMAGETOOL_URL"
@@ -85,7 +90,7 @@ jobs:
     steps:
       - name: Install build tools
         # makepkg also checks the runtime depends (packaging/arch/PKGBUILD).
-        run: pacman -Syu --noconfirm --needed git rust libgcc libxkbcommon
+        run: pacman -Syu --noconfirm --needed git rust libgcc libxkbcommon libgomp libstdc++ openssl-3
       - uses: actions/checkout@v4
       - name: Build with makepkg
         env:
@@ -105,6 +110,10 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp /build/*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
           tar -tf /build/*.pkg.tar.zst
+      - name: Check that llama.cpp runs
+        run: |
+          mkdir /tmp/pkg && tar -xf dist/*.pkg.tar.zst -C /tmp/pkg
+          /tmp/pkg/usr/lib/blossom/llama/llama-server --version
       - uses: actions/upload-artifact@v4
         with:
           name: arch
@@ -139,8 +148,14 @@ jobs:
         run: make TARGET=${{ matrix.target }}
       - name: Check the architecture
         run: lipo -info target/${{ matrix.target }}/release/blossom
+      # For Intel, llama.cpp is built here from source.
       - name: Disk image
         run: make dmg TARGET=${{ matrix.target }}
+      - name: Check llama.cpp
+        run: lipo -info target/llama/llama-server && otool -L target/llama/llama-server
+      - name: Check that llama.cpp runs
+        if: matrix.arch == 'arm64'
+        run: target/llama/llama-server --version
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}

@@ -153,7 +153,8 @@ pub const SUMMARY_MARK: &str = "%(summary)";
 /// `entry` with a summary (S20 R11): `summary` in place of
 /// [`SUMMARY_MARK`] when the entry has it, else as a paragraph after the
 /// first heading's property drawer (or its heading line, when the drawer
-/// was removed); `tags` are added to that heading's own. Left as it is
+/// was removed), with a line under it when more follows (S36 R8); `tags`
+/// are added to that heading's own. Left as it is
 /// when it has no heading.
 #[must_use]
 pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
@@ -175,10 +176,10 @@ pub fn with_summary(entry: &str, summary: &str, tags: &[String]) -> String {
         at += end + 1;
     }
     if !summary.is_empty() {
-        let more = lines[at..].iter().any(|l| !l.trim().is_empty());
         let mut add = vec![summary.clone()];
-        if more {
-            add.push(String::new());
+        // A line between Blossom's words and the original's (S36 R8).
+        if lines[at..].iter().any(|l| !l.trim().is_empty()) {
+            add.extend(["", "-----", ""].map(String::from));
         }
         lines.splice(at..at, add);
     }
@@ -351,13 +352,13 @@ mod tests {
         assert_eq!(
             with_summary(email, "Tom agrees to Saturday.", &tags),
             "* Re: move :work:finance:\n:PROPERTIES:\n:FROM: Tom\n:END:\n\
-             Tom agrees to Saturday.\n\nSaturday works.\n"
+             Tom agrees to Saturday.\n\n-----\n\nSaturday works.\n"
         );
         // Edited: text above the heading, the drawer gone.
         let edited = "#+title: x\n* Seeds\nMy own words.\n";
         assert_eq!(
             with_summary(edited, "A seed order.", &[]),
-            "#+title: x\n* Seeds\nA seed order.\n\nMy own words.\n"
+            "#+title: x\n* Seeds\nA seed order.\n\n-----\n\nMy own words.\n"
         );
         // An Import template's mark: the summary goes there.
         let marked = "* Seeds\n:PROPERTIES:\n:END:\n%(summary)\n\nFrom Tom\n";
@@ -384,7 +385,7 @@ mod tests {
         let entry = "* Invoice\n:PROPERTIES:\n:END:\nBody.\n";
         assert_eq!(
             with_summary(entry, "* Invoice from ACME * Due 30 Nov", &[]),
-            "* Invoice\n:PROPERTIES:\n:END:\n * Invoice from ACME * Due 30 Nov\n\nBody.\n"
+            "* Invoice\n:PROPERTIES:\n:END:\n * Invoice from ACME * Due 30 Nov\n\n-----\n\nBody.\n"
         );
         let marked = "* Seeds\n%(summary)\n";
         assert_eq!(with_summary(marked, "** a\nb", &[]), "* Seeds\n ** a\nb\n");

@@ -329,7 +329,7 @@ impl CaptureEditor {
             old.clone()
         };
         if let Some(summary) = summary {
-            new = blossom_vault::with_summary(&new, &summary.text, &summary.tags);
+            new = blossom_vault::with_summary(&new, &summary.org(), &summary.tags);
         }
         if new == old {
             return;

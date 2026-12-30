@@ -299,7 +299,7 @@ impl Vault {
                     entry,
                     title: heading_title,
                     kind,
-                    text: mail.map_or(doc.text, |m| m.body),
+                    text: mail.map_or(doc.text, |m| mail_text(&m)),
                     problem: doc.problem,
                     sha256: sha,
                     scan,
@@ -349,6 +349,29 @@ fn scan_pages(kind: Kind, doc: &Extracted) -> Option<ScanPages> {
         }
         _ => None,
     }
+}
+
+/// An email as its summary's writer reads it: who, when, then the body
+/// ("by Friday" says nothing without a date). Empty for one without text.
+fn mail_text(m: &blossom_import::email::Email) -> String {
+    if m.body.trim().is_empty() {
+        return String::new();
+    }
+    let date = m.date.map(|d| d.format("%A, %Y-%m-%d").to_string());
+    let mut out = String::new();
+    for (label, v) in [
+        ("From", m.from.as_str()),
+        ("To", m.to.as_str()),
+        ("Date", date.as_deref().unwrap_or_default()),
+    ] {
+        if !v.is_empty() {
+            out.push_str(label);
+            out.push_str(": ");
+            out.push_str(v);
+            out.push('\n');
+        }
+    }
+    format!("{out}\n{}", m.body)
 }
 
 /// A document's text: read here, or for `.rtf` (and a `.doc` that can't

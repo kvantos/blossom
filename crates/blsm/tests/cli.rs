@@ -562,7 +562,7 @@ fn import_with_a_template_and_a_summary() {
     );
     assert!(
         docs.contains(
-            ":END:\nAnna orders beans and peas.\n\
+            ":END:\n*Summary:* Anna orders beans and peas.\n\
              From Anna <anna@example.com>: [[file:attachments/docs/seeds-order.eml][seeds.eml]]"
         ),
         "{docs}"

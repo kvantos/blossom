@@ -169,8 +169,12 @@ pub struct AppearanceConfig {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ImportConfig {
-    /// `smollm3` (default), `lfm2`, `server` or `off`.
+    /// `smollm3` (default), `gemma4`, `lfm2`, `server` or `off`; also
+    /// writes answers (S35).
     pub summary: Option<String>,
+    /// Whether the built-in models use a graphics card: `auto` (default),
+    /// `on` or `off` (S36 R3).
+    pub graphics: Option<String>,
     /// The key of the capture template imports use (S20 R10); default:
     /// the built-in Import entry, at the bottom of the inbox.
     pub template: Option<String>,

@@ -222,6 +222,8 @@ pub struct App {
     tags: Arc<Vec<(String, usize)>>,
     /// The thread writing import summaries (S20 R11).
     summaries: crate::summaries::Summaries,
+    /// The answer to the search, once asked for (S35).
+    asked: Option<crate::answers::Asked>,
     /// The last summary job's id.
     summary_jobs: u64,
     /// The open right-click menu (S19).
@@ -485,6 +487,16 @@ pub enum Message {
     SearchInput(String),
     /// The "By meaning" switch changed.
     SearchMeaning(bool),
+    /// Answer the search from the notes found (S35 R2).
+    Answer,
+    /// Stop writing the answer.
+    AnswerStop,
+    /// Download the language model, then answer.
+    AnswerDownload,
+    /// Settings → Import, where the model that answers is chosen.
+    AnswerSettings,
+    /// An answer job ended.
+    Answered(u64, Result<blossom_semantic::Answer, String>),
     /// An import's summary is ready, or failed (S20 R11): the job's id.
     Summarised(u64, crate::summaries::Outcome),
     /// A second passed while a summary is being written.
@@ -660,6 +672,7 @@ impl App {
             files_expanded: false,
             tags: Arc::new(Vec::new()),
             summaries: crate::summaries::Summaries::default(),
+            asked: None,
             summary_jobs: 0,
             menu: None,
             pointer_at: None,
@@ -674,13 +687,11 @@ impl App {
             app.say(config_problem(&problems.join("; ")));
         }
         let welcome_shot = app.welcome_shot();
-        if forced.is_some() {
-            return (app, welcome_shot);
-        }
-        (
-            app,
-            Task::batch([iced::system::theme().map(Message::Mode), welcome_shot]),
-        )
+        let mode = match forced {
+            Some(_) => Task::none(),
+            None => iced::system::theme().map(Message::Mode),
+        };
+        (app, Task::batch([mode, welcome_shot]))
     }
 
     /// The screenshot hook with no folder to open: the welcome screen.
@@ -1065,6 +1076,9 @@ impl App {
             ImportSetting::Summary(c) => {
                 self.write_config(&[edit::Change::set(Some("import"), "summary", c.name())]);
             }
+            ImportSetting::Graphics(g) => {
+                self.write_config(&[edit::Change::set(Some("import"), "graphics", g.name())]);
+            }
             ImportSetting::Ocr(c) => {
                 self.write_config(&[edit::Change::set(Some("import"), "ocr", c.name())]);
             }
@@ -1124,7 +1138,10 @@ impl App {
                     .summary_download
                     .take()
                     .is_some_and(|d| d.cancel.load(std::sync::atomic::Ordering::Relaxed));
-                let task = self.summary_model_ready(r.as_ref().err());
+                let task = Task::batch([
+                    self.summary_model_ready(r.as_ref().err()),
+                    self.answer_model_ready(r.as_ref().err()),
+                ]);
                 match r {
                     Ok(name) => self.done(format!("Downloaded the {name} summary model")),
                     Err(_) if cancelled => self.say("Stopped the summary model's download"),
@@ -1335,6 +1352,7 @@ impl App {
         self.summaries.send(crate::summaries::Job {
             how,
             data_dir,
+            graphics: blossom_semantic::Graphics::from_config(&self.config.import),
             title: job.title,
             text: job.text,
             tags: self.tags.iter().map(|(t, _)| t.clone()).collect(),
@@ -1380,6 +1398,104 @@ impl App {
             Some(dir) => self.run_summary(id, how, dir, job, cancel),
             None => Task::none(),
         }
+    }
+
+    /// The answer to the search and its buttons (S35).
+    fn on_answer(&mut self, m: Message) -> Task<Message> {
+        use crate::answers::{Asked, State};
+        match m {
+            Message::Answer => {
+                let Some(r) = self.search.as_ref().filter(|r| r.meaning) else {
+                    return Task::none();
+                };
+                self.summary_jobs += 1;
+                self.asked = Some(Asked {
+                    id: self.summary_jobs,
+                    query: r.query.clone(),
+                    ground: r.ground.clone(),
+                    since: Instant::now(),
+                    cancel: Arc::default(),
+                    written: Arc::default(),
+                    state: State::NeedsModel,
+                });
+                return self.write_answer();
+            }
+            Message::AnswerStop => self.asked = None,
+            Message::AnswerDownload => {
+                if let Some(a) = &mut self.asked {
+                    a.state = State::Downloading;
+                }
+                if self.summary_download.is_none() {
+                    return self.on_import_setting(settings_panel::ImportSetting::Download);
+                }
+            }
+            Message::AnswerSettings => {
+                return Task::done(Message::Setting(Setting::Open)).chain(Task::done(
+                    Message::Setting(Setting::Section(settings_panel::Section::Import)),
+                ));
+            }
+            Message::Answered(id, r) => {
+                if let Some(a) = self.asked.as_mut().filter(|a| a.id == id) {
+                    a.state = State::Done(r);
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// Has the answer asked for written, when its model is there.
+    fn write_answer(&mut self) -> Task<Message> {
+        use blossom_semantic::{Graphics, Summarizer};
+        let how = Summarizer::from_config(&self.config.import).unwrap_or(Summarizer::Off);
+        let data_dir = self.template.data_dir.clone().or_else(config::data_dir);
+        let (Some(a), Some(data_dir)) = (&mut self.asked, data_dir) else {
+            return Task::none();
+        };
+        let ready = match how {
+            Summarizer::Builtin(m) => m.is_downloaded(&data_dir),
+            Summarizer::Server(_) => true,
+            Summarizer::Off => false,
+        };
+        if !ready {
+            return Task::none();
+        }
+        a.state = crate::answers::State::Writing;
+        a.since = Instant::now();
+        let id = a.id;
+        let (done, answer) = iced::futures::channel::oneshot::channel();
+        self.summaries.answer(crate::summaries::AnswerJob {
+            how,
+            data_dir,
+            graphics: Graphics::from_config(&self.config.import),
+            question: a.ground.question.clone(),
+            passages: a.ground.passages.iter().map(|(p, _)| p.clone()).collect(),
+            written: a.written.clone(),
+            cancel: a.cancel.clone(),
+            done,
+        });
+        Task::perform(
+            async move { answer.await.unwrap_or_else(|_| Err("stopped".into())) },
+            move |r| Message::Answered(id, r),
+        )
+    }
+
+    /// The language model's download ended (`failed` says why not): the
+    /// answer waiting for it starts, or says why it can't.
+    fn answer_model_ready(&mut self, failed: Option<&String>) -> Task<Message> {
+        use crate::answers::State;
+        let Some(a) = self
+            .asked
+            .as_mut()
+            .filter(|a| matches!(a.state, State::Downloading))
+        else {
+            return Task::none();
+        };
+        if let Some(e) = failed {
+            a.state = State::Done(Err(format!("the language model didn't download ({e})")));
+            return Task::none();
+        }
+        self.write_answer()
     }
 
     /// A reading job ended: the scan's note leaves the entry once its text
@@ -1495,6 +1611,7 @@ impl App {
                         .zip(self.template.data_dir.clone().or_else(config::data_dir))
                         .is_some_and(|(m, dir)| m.is_downloaded(&dir)),
                     downloading: self.summary_download.as_ref().map(|d| (d.done, d.total)),
+                    graphics: blossom_semantic::Graphics::from_config(import),
                     ocr: blossom_semantic::ocr::OcrChoice::from_config(import).ok(),
                     languages: import.languages.as_deref(),
                 }
@@ -1943,6 +2060,10 @@ impl App {
                 .as_ref()
                 .and_then(|c| c.summary.as_ref())
                 .is_some_and(|s| s.failed.is_none())
+                || app
+                    .asked
+                    .as_ref()
+                    .is_some_and(|a| matches!(a.state, crate::answers::State::Writing))
             {
                 log::ticker().map(|()| Message::SummaryTick)
             } else {
@@ -2131,6 +2252,11 @@ impl App {
                 return iced::widget::operation::focus(search::INPUT);
             }
             Message::Summarised(id, r) => self.summarised(id, &r),
+            m @ (Message::Answer
+            | Message::AnswerStop
+            | Message::AnswerDownload
+            | Message::AnswerSettings
+            | Message::Answered(..)) => return self.on_answer(m),
             Message::SummaryTick => {}
             Message::DownloadModel => self.send(Request::DownloadModel),
             Message::CancelDownload => self.send(Request::CancelDownload),
@@ -2983,6 +3109,7 @@ impl App {
             "Search" => Message::ShowSearch,
             "Words" => Message::SearchMeaning(false),
             "Meaning" => Message::SearchMeaning(true),
+            "Answer" => Message::Answer,
             "Settings" => Message::Setting(Setting::Open),
             "Close" => Message::Setting(Setting::Close),
             "Appearance" => Message::Setting(Setting::Section(Section::Appearance)),
@@ -5032,6 +5159,12 @@ impl App {
                                 filter: &self.arranging.filter,
                                 in_progress: self.config.headings.in_progress(),
                             },
+                            asked: self
+                                .asked
+                                .as_ref()
+                                .filter(|a| a.query == self.search_query.trim()),
+                            by: blossom_semantic::Summarizer::from_config(&self.config.import).ok(),
+                            downloading: self.summary_download.as_ref().map(|d| (d.done, d.total)),
                         },
                         self.search_meaning,
                         self.meaning.as_ref(),
@@ -7861,6 +7994,7 @@ mod tests {
         let summary = blossom_semantic::Summary {
             text: "An invoice for hosting.".into(),
             tags: vec!["finance".into()],
+            ..Default::default()
         };
         let done = |r| crate::summaries::Outcome {
             read: None,
@@ -7874,7 +8008,7 @@ mod tests {
         assert_eq!(
             c.entry(),
             "* Invoice 7 :finance:\n:PROPERTIES:\n:SHA256: x\n:END:\n\
-             An invoice for hosting.\n\nPaid.\n"
+             *Summary:* An invoice for hosting.\n\n-----\n\nPaid.\n"
         );
         // One step: undo takes the summary out, the typing stays.
         assert!(c.undo(false));
@@ -7953,7 +8087,7 @@ mod tests {
                 read: Some(Ok("Invoice from ACME".into())),
                 summary: Some(Ok(blossom_semantic::Summary {
                     text: "An invoice from ACME.".into(),
-                    tags: Vec::new(),
+                    ..Default::default()
                 })),
             },
         ));
@@ -7961,7 +8095,7 @@ mod tests {
         assert!(c.summary.is_none());
         assert_eq!(
             c.entry(),
-            "* Scan 1\n:PROPERTIES:\n:SHA256: abc\n:END:\nAn invoice from ACME.\n"
+            "* Scan 1\n:PROPERTIES:\n:SHA256: abc\n:END:\n*Summary:* An invoice from ACME.\n"
         );
         assert!(c.undo(false));
         assert!(c.entry().contains(note));
@@ -9386,6 +9520,7 @@ mod tests {
                 scores: vec![0.8; notes],
                 lines: vec!["Columns: source, target, valid from".into(); notes],
                 absent: vec!["crosswalk".into()],
+                ground: crate::answers::Ground::default(),
             }))));
             let theme = a.theme().unwrap();
             crate::snap::save(&format!("meaning-{name}"), &theme, a.view(), (1200, 400));
@@ -9402,6 +9537,129 @@ mod tests {
         );
         // Pressing it is safe with no notes folder's worker running.
         let _ = a.update(Message::Setting(Setting::Refresh));
+    }
+
+    /// The answer above the results: the button, writing, the answer, none,
+    /// and what is left to do (S35 R2 to R5).
+    #[test]
+    fn snap_answers() {
+        use crate::answers::{Ground, State};
+        let mut a = loaded("* Mapping\nThe columns we agreed on.\n* Tea\n");
+        let _ = a.update(Message::Mode(Mode::Light));
+        a.template.data_dir = Some(PathBuf::from("/nowhere"));
+        let query = "which columns did we agree on";
+        let _ = a.update(Message::SearchInput(query.into()));
+        let _ = a.update(Message::SearchMeaning(true));
+        let doc = Document::parse("* Mapping\nColumns.\n", Keywords::default());
+        let notes: Vec<blossom_index::Note> =
+            blossom_index::records("a.org", &doc, &Keywords::default(), 0)
+                .into_iter()
+                .map(blossom_index::Note::from)
+                .collect();
+        let passage = blossom_semantic::Passage {
+            hit: blossom_semantic::Hit {
+                index: 0,
+                score: 0.9,
+                part: 0,
+            },
+            text: "Mapping\nColumns: source, target, valid from".into(),
+        };
+        let mut found = SearchResults {
+            query: query.into(),
+            meaning: true,
+            scores: vec![0.8; notes.len()],
+            lines: vec!["Columns: source, target, valid from".into(); notes.len()],
+            ground: Ground::new(query, &notes, vec![passage], None),
+            notes: notes.clone(),
+            ..Default::default()
+        };
+        let snap = |a: &App, name: &str| {
+            let theme = a.theme().unwrap();
+            crate::snap::save(&format!("answer-{name}"), &theme, a.view(), (1200, 420));
+        };
+        let _ = a.update(Message::Worker(Event::Search(Arc::new(found.clone()))));
+        snap(&a, "button");
+        // The model isn't there: it says what it would download.
+        let _ = a.update(Message::Answer);
+        assert!(matches!(a.asked.as_ref().unwrap().state, State::NeedsModel));
+        snap(&a, "model");
+        let id = a.asked.as_ref().unwrap().id;
+        a.asked.as_mut().unwrap().state = State::Writing;
+        *a.asked.as_ref().unwrap().written.lock().unwrap() = "The columns are source".into();
+        snap(&a, "writing");
+        // Another search's answer isn't taken for this one's.
+        let _ = a.update(Message::Answered(id + 7, Err("late".into())));
+        assert!(matches!(a.asked.as_ref().unwrap().state, State::Writing));
+        let _ = a.update(Message::Answered(
+            id,
+            Ok(blossom_semantic::Answer {
+                text: "The columns are source, target and valid from.".into(),
+                quote: Some("Columns: source, target, valid from".into()),
+                source: Some(0),
+            }),
+        ));
+        snap(&a, "done");
+        let _ = a.update(Message::Answered(
+            id,
+            Ok(blossom_semantic::Answer {
+                text: String::new(),
+                quote: Some("Columns: source, target, valid from".into()),
+                source: Some(0),
+            }),
+        ));
+        snap(&a, "none");
+        // Stop throws it away and stops the job.
+        let cancel = a.asked.as_ref().unwrap().cancel.clone();
+        let _ = a.update(Message::AnswerStop);
+        assert!(a.asked.is_none() && cancel.load(std::sync::atomic::Ordering::Relaxed));
+        let open = |item: Option<&str>| blossom_semantic::Open {
+            index: 0,
+            item: item.map(Into::into),
+        };
+        let left = vec![open(None), open(Some("ask Tom for the 2025 file"))];
+        found.ground = Ground::new(query, &notes, Vec::new(), Some(left));
+        let _ = a.update(Message::Worker(Event::Search(Arc::new(found))));
+        snap(&a, "left");
+        // Where the model is chosen (S36 R3, R5).
+        let _ = a.update(Message::Setting(Setting::Open));
+        let _ = a.update(Message::Setting(Setting::Section(
+            settings_panel::Section::Import,
+        )));
+        crate::snap::save(
+            "import-settings",
+            &a.theme().unwrap(),
+            a.view(),
+            (1200, 1100),
+        );
+    }
+
+    /// An imported email with its summary, apart from the letter (S36 R7,
+    /// R8).
+    #[test]
+    fn snap_imported_email() {
+        if crate::snap::wanted().is_none() {
+            return;
+        }
+        let summary = blossom_semantic::Summary {
+            text: "Anna sums up Monday's meeting on the crosswalk table. The team settled on \
+                   four columns and moves the load to January."
+                .into(),
+            points: vec![
+                "Columns: source code, target code, valid from, owner".into(),
+                "The 2025 file is loaded first".into(),
+            ],
+            actions: vec!["Sergey: send the mapping rules by 8 January".into()],
+            tags: Vec::new(),
+        };
+        let note = format!(
+            "* Crosswalk file for 2027 :work:\n:PROPERTIES:\n:FROM: Anna Berg <anna@example.com>\n\
+             :END:\n{}\n\n-----\n\nHi Sergey,\n\nto sum up Monday's meeting: four columns.\n",
+            summary.org()
+        );
+        let mut a = loaded(&note);
+        let _ = a.update(Message::Mode(Mode::Light));
+        let _ = a.update(Message::Select(Selected::Heading(0)));
+        crate::snap::save("imported", &a.theme().unwrap(), a.view(), (1200, 700));
     }
 
     /// The panel with a picture's text, and the note's toolbar.

@@ -16,18 +16,21 @@
 //! brute force over the candidate notes, which is fast enough for tens of
 //! thousands of parts.
 
+mod answer;
 #[cfg(feature = "builtin-model")]
 mod bert;
+mod chat;
 #[cfg(feature = "builtin-model")]
 mod download;
+mod graphics;
+#[cfg(feature = "builtin-model")]
+mod llama;
 mod model;
 pub mod ocr;
 mod parts;
 mod rank;
 mod server;
 mod store;
-#[cfg(feature = "builtin-model")]
-mod summarise;
 mod summary;
 pub mod writing;
 
@@ -36,23 +39,25 @@ use std::path::{Path, PathBuf};
 
 use blossom_vault::config::SemanticConfig;
 
+pub use answer::{Answer, Open, PASSAGES, answer, open_tasks};
 #[cfg(feature = "builtin-model")]
 pub use bert::{BertEmbedder, MAX_TOKENS};
+pub use chat::{Chat, Request};
 #[cfg(feature = "builtin-model")]
 pub use download::{
     DownloadProgress, Step, download, download_ocr, download_summary, install_from,
     install_summary_from,
 };
+pub use graphics::{Graphics, fast_card};
+#[cfg(feature = "builtin-model")]
+pub use llama::{LocalModel, find_server};
 pub use model::{Model, ModelFile, Pooling};
 pub use parts::Parts;
 pub use rank::{absent_words, matching_lines};
 pub use server::{DEFAULT_MODEL, DEFAULT_URL, ServerEmbedder, ServerSettings};
-pub use store::{Hit, Progress, SyncReport, VectorStore};
-#[cfg(feature = "builtin-model")]
-pub use summarise::Summariser;
+pub use store::{Hit, Passage, Progress, SyncReport, VectorStore};
 pub use summary::{
-    DEFAULT_CHAT_MODEL, Summarizer, Summary, SummaryFile, SummaryModel, clean_tag,
-    summarise_with_server,
+    DEFAULT_CHAT_MODEL, Summarizer, Summary, SummaryFile, SummaryModel, clean_tag, summarise,
 };
 
 /// Which embedder to use.

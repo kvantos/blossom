@@ -83,6 +83,7 @@ impl Section {
                     "server_model",
                     "api_key_env",
                     "ocr",
+                    "graphics",
                     "languages",
                 ],
             )),
@@ -302,6 +303,8 @@ pub enum ImportSetting {
     OpenLink(String),
     /// How scans are read (S20 R13).
     Ocr(blossom_semantic::ocr::OcrChoice),
+    /// Whether the built-in models use a graphics card (S36 R3).
+    Graphics(blossom_semantic::Graphics),
 }
 
 /// What the Writing section does (S33 R6).
@@ -536,6 +539,8 @@ pub struct ImportState<'a> {
     pub downloaded: bool,
     /// A download under way: MB done and in all.
     pub downloading: Option<(u64, u64)>,
+    /// Whether the built-in models use a graphics card.
+    pub graphics: blossom_semantic::Graphics,
     /// The config's `[import] ocr`, or `None` for a name the app doesn't
     /// know.
     pub ocr: Option<blossom_semantic::ocr::OcrChoice>,
@@ -1085,13 +1090,14 @@ fn import_section<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message>
     });
     let mut parts: Vec<Element<'a, Message>> = vec![
         text(
-            "An imported document or email gets a short summary and tags, written on this \
-             computer by a small language model. Scanned pages and pictures are read first, \
-             so their words can be searched. The original file is kept beside the note.",
+            "An imported document or email gets a summary with key points, action items and \
+             tags, written on this computer by a small language model. Scanned pages and \
+             pictures are read first, so their words can be searched. The original file is \
+             kept beside the note.",
         )
         .size(13)
         .into(),
-        heading("Summaries"),
+        heading("Summaries and answers"),
         Column::from_iter(choices).spacing(8).into(),
     ];
     if s.summary.is_none() {
@@ -1106,6 +1112,8 @@ fn import_section<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message>
         Some(SummaryChoice::Server) => parts.push(summary_server_fields(p, s.saved_server)),
         Some(SummaryChoice::Builtin(m)) => {
             parts.push(summary_model_state(m, p.installing_summary, s));
+            parts.push(heading("Graphics card"));
+            parts.push(graphics_choices(s.graphics));
         }
         Some(SummaryChoice::Off) | None => {}
     }
@@ -1299,7 +1307,7 @@ fn summary_model_state<'a>(
     }
     if s.downloaded {
         return note(format!(
-            "{} is downloaded; summaries are written on this computer.",
+            "{} is downloaded; it runs on this computer only.",
             m.display_name()
         ));
     }
@@ -1327,22 +1335,20 @@ fn summary_model_state<'a>(
             .style(crate::style::outline),
         ]
         .spacing(8),
-        text(format!(
-            "Without internet here, or from a backup: put these {} files in one folder and \
-             choose it with “Install from folder…”. Blossom checks each file. Click one to \
-             download it:",
-            m.files().len(),
-        ))
+        text(
+            "Without internet here, or from a backup: choose the folder this file is in with \
+             “Install from folder…”. Blossom checks it. Click it to download it:",
+        )
         .size(12)
         .style(dim),
-        Column::from_iter(m.files().into_iter().map(summary_file_link)).spacing(4),
+        summary_file_link(m.file()),
     ]
     .spacing(8)
     .into()
 }
 
 /// A summary model's file as a link that downloads it, and the repository
-/// it comes from: each file has its own (S26 R2a).
+/// it comes from (S26 R2a).
 fn summary_file_link<'a>(f: blossom_semantic::SummaryFile) -> Element<'a, Message> {
     row![
         button(
@@ -1369,6 +1375,40 @@ fn summary_file_link<'a>(f: blossom_semantic::SummaryFile) -> Element<'a, Messag
     .spacing(4)
     .align_y(iced::Center)
     .into()
+}
+
+/// Whether the built-in models run on a graphics card (S36 R3).
+fn graphics_choices<'a>(now: blossom_semantic::Graphics) -> Element<'a, Message> {
+    use blossom_semantic::Graphics;
+    let label = |g: Graphics| match g {
+        Graphics::Auto => "Automatic",
+        Graphics::Always => "Always",
+        Graphics::Never => "Never",
+    };
+    let choices = Graphics::ALL.map(|g| {
+        radio(label(g), g, Some(now), |g| {
+            send_import(ImportSetting::Graphics(g))
+        })
+        .size(16)
+        .text_size(14)
+        .into()
+    });
+    let about = match now {
+        Graphics::Auto if !blossom_semantic::fast_card() => {
+            "No separate graphics card found: the processor does the work. Graphics built into a \
+             processor are usually slower than the processor itself."
+        }
+        Graphics::Auto if cfg!(target_os = "macos") => "This Mac's graphics (Metal) does the work.",
+        Graphics::Auto => "This computer's graphics card does the work, through Vulkan.",
+        Graphics::Always => {
+            "Any graphics Vulkan or Metal finds. If answers get slower or wrong, go back to \
+             Automatic."
+        }
+        Graphics::Never => "The processor does the work.",
+    };
+    column![row(choices).spacing(16), text(about).size(12).style(dim)]
+        .spacing(6)
+        .into()
 }
 
 /// The summary server's address and model, applied together.

@@ -397,6 +397,7 @@ impl App {
         self.pictures.reading = Some(from);
         let (done, answer) = iced::futures::channel::oneshot::channel();
         self.summaries.send(Job {
+            graphics: blossom_semantic::Graphics::from_config(&self.config.import),
             how: blossom_semantic::Summarizer::Off,
             data_dir,
             title: String::new(),

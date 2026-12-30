@@ -466,7 +466,7 @@ fn import(
             _ => None,
         };
         let entry = match summary {
-            Some(sum) => blossom_vault::with_summary(&entry, &sum.text, &sum.tags),
+            Some(sum) => blossom_vault::with_summary(&entry, &sum.org(), &sum.tags),
             None => blossom_vault::without_summary_mark(&entry),
         };
         let out = s

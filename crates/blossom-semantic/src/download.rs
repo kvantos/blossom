@@ -82,8 +82,7 @@ pub fn install_from(model: Model, from: &Path, data_dir: &Path) -> Result<(), Se
 }
 
 /// Installs a summary model from a folder (S26 R2), like [`install_from`].
-/// Its files come from different repositories, so a missing one is named
-/// with its own (R2a), before the large one is hashed.
+/// A missing file is named with its repository (R2a).
 ///
 /// # Errors
 ///
@@ -93,18 +92,16 @@ pub fn install_summary_from(
     from: &Path,
     data_dir: &Path,
 ) -> Result<(), SemanticError> {
-    for f in model.files() {
-        if !from.join(f.file.name).is_file() {
-            return Err(SemanticError::Embed(format!(
-                "{} has no {}; download it from huggingface.co/{} and put it there",
-                from.display(),
-                f.file.name,
-                f.repo
-            )));
-        }
+    let f = model.file();
+    if !from.join(f.file.name).is_file() {
+        return Err(SemanticError::Embed(format!(
+            "{} has no {}; download it from huggingface.co/{} and put it there",
+            from.display(),
+            f.file.name,
+            f.repo
+        )));
     }
-    let files = model.files().map(|f| f.file);
-    install_files(&files, from, &model.dir(data_dir))
+    install_files(&[f.file], from, &model.dir(data_dir))
 }
 
 /// Checks `files` in `from` and copies them into `dir`.
@@ -157,8 +154,7 @@ fn download_files(
     fetch(&sources, dir, progress)
 }
 
-/// Downloads a summary model (S20 R15): its weights and tokenizer come
-/// from different repositories.
+/// Downloads a summary model (S20 R15).
 ///
 /// # Errors
 ///
@@ -168,10 +164,8 @@ pub fn download_summary(
     data_dir: &Path,
     progress: &mut dyn FnMut(DownloadProgress) -> ControlFlow<()>,
 ) -> Result<(), SemanticError> {
-    let bases: Vec<(String, ModelFile)> =
-        model.files().iter().map(|f| (f.base(), f.file)).collect();
-    let sources: Vec<(&str, ModelFile)> = bases.iter().map(|(b, f)| (b.as_str(), *f)).collect();
-    fetch(&sources, &model.dir(data_dir), progress)
+    let f = model.file();
+    fetch(&[(&f.base(), f.file)], &model.dir(data_dir), progress)
 }
 
 /// Downloads the built-in OCR models (S20 R13) into
@@ -468,10 +462,8 @@ mod tests {
         let (from, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let model = crate::SummaryModel::SmolLm3;
         let e = install_summary_from(model, from.path(), data.path()).unwrap_err();
-        assert!(e.to_string().contains(model.files()[0].file.name), "{e}");
-        for f in model.files() {
-            fs::write(from.path().join(f.file.name), "short").unwrap();
-        }
+        assert!(e.to_string().contains(model.file().file.name), "{e}");
+        fs::write(from.path().join(model.file().file.name), "short").unwrap();
         let e = install_summary_from(model, from.path(), data.path()).unwrap_err();
         assert!(e.to_string().contains("5 bytes"), "{e}");
         assert!(!model.is_downloaded(data.path()));
@@ -480,21 +472,17 @@ mod tests {
 
     #[test]
     fn a_missing_summary_file_says_where_it_comes_from() {
-        // S26 R2a: the GGUF repository has no tokenizer.json.
+        // S26 R2a, S36 R6: one file, and it is enough.
         for model in crate::SummaryModel::ALL {
             let (from, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            let [weights, tokenizer] = model.files();
-            assert_ne!(weights.repo, tokenizer.repo);
-            fs::write(from.path().join(weights.file.name), "short").unwrap();
             let e = install_summary_from(model, from.path(), data.path())
                 .unwrap_err()
                 .to_string();
-            assert!(e.contains("has no tokenizer.json"), "{e}");
+            assert!(e.contains(model.file().file.name), "{e}");
             assert!(
-                e.contains(&format!("huggingface.co/{} ", tokenizer.repo)),
+                e.contains(&format!("huggingface.co/{} ", model.file().repo)),
                 "{e}"
             );
-            assert!(!e.contains(weights.repo), "{e}");
         }
     }
 }

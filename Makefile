@@ -1,6 +1,6 @@
 # Build, install and package Blossom (the `blossom` app and the `blsm` CLI).
 #
-#   make                    build both binaries (release)
+#   make                    build both binaries (release), fetch llama.cpp
 #   make install            install for you, under ~/.local (no sudo)
 #   sudo make install       install for everyone, under /usr/local
 #   make uninstall          remove what install put there (same user/PREFIX)
@@ -17,6 +17,7 @@ PREFIX      ?= $(if $(filter 0,$(shell id -u)),/usr/local,$(HOME)/.local)
 DESTDIR     ?=
 BINDIR      ?= $(PREFIX)/bin
 DATADIR     ?= $(PREFIX)/share
+LIBDIR      ?= $(PREFIX)/lib/blossom
 
 CARGO       ?= cargo
 CARGO_FLAGS ?= --locked
@@ -47,15 +48,19 @@ APPIMAGETOOL ?= appimagetool
 INSTALL     ?= install
 
 BINS        := blossom blsm
+# llama.cpp's server, which runs the summary and answer models (S36). Beside
+# release/, where a Blossom run from there finds it too.
+LLAMA       := $(CARGO_TARGET_DIR)/llama
 
-.PHONY: all build check install uninstall dist deb appimage macos-app dmg icons clean help \
+.PHONY: all build llama check install uninstall dist deb appimage macos-app dmg icons clean help \
         fuzz-build fuzz fuzz-all fuzz-repro fuzz-merge fuzz-valgrind screens walkthroughs
 
-all: build
+all: build llama
 
 help:
 	@echo "Blossom $(VERSION)"
-	@echo "  make [build]        build blossom and blsm in release mode"
+	@echo "  make [all]          build, and fetch llama.cpp (make build: only build)"
+	@echo "  make llama          fetch llama.cpp, which runs the summary and answer models"
 	@echo "  make check          format check, clippy and tests (what CI runs)"
 	@echo "  make install        install into PREFIX: ~/.local, or /usr/local as root"
 	@echo "  make uninstall      remove the installed files"
@@ -75,6 +80,11 @@ help:
 
 build:
 	$(CARGO) build --release $(CARGO_FLAGS) $(TARGET_FLAG) -p blossom-app -p blsm
+
+# The official build, checked against its SHA-256; built from source for Intel
+# Macs (needs cmake); nothing on other systems, which use one on PATH.
+llama:
+	sh scripts/llama.sh $(OS) $(ARCH) "$(LLAMA)"
 
 screens:
 	$(CARGO) build $(CARGO_FLAGS) -p blossom-app
@@ -185,6 +195,10 @@ install: $(addprefix $(RELEASE)/,$(BINS))
 	$(INSTALL) -m755 $(addprefix $(RELEASE)/,$(BINS)) "$(DESTDIR)$(BINDIR)/"
 	$(call put,644,LICENSE,$(DESTDIR)$(DATADIR)/licenses/blossom/LICENSE)
 	$(call put,644,README.md,$(DESTDIR)$(DATADIR)/doc/blossom/README.md)
+	rm -rf "$(DESTDIR)$(LIBDIR)/llama"
+	if [ -f "$(LLAMA)/VERSION" ]; then \
+	  mkdir -p "$(DESTDIR)$(LIBDIR)" && cp -RP "$(LLAMA)" "$(DESTDIR)$(LIBDIR)/llama"; \
+	else echo "note: no llama.cpp here ('make llama'); Blossom will look for llama-server on PATH"; fi
 ifneq ($(OS),Darwin)
 	$(call put,644,packaging/linux/$(APP_ID).desktop,$(DESTDIR)$(DATADIR)/applications/$(APP_ID).desktop)
 	$(call put,644,packaging/linux/$(APP_ID).metainfo.xml,$(DESTDIR)$(DATADIR)/metainfo/$(APP_ID).metainfo.xml)
@@ -204,7 +218,8 @@ endif
 
 uninstall:
 	for b in $(BINS); do rm -f "$(DESTDIR)$(BINDIR)/$$b"; done
-	rm -rf "$(DESTDIR)$(DATADIR)/licenses/blossom" "$(DESTDIR)$(DATADIR)/doc/blossom"
+	rm -rf "$(DESTDIR)$(DATADIR)/licenses/blossom" "$(DESTDIR)$(DATADIR)/doc/blossom" "$(DESTDIR)$(LIBDIR)/llama"
+	rmdir "$(DESTDIR)$(LIBDIR)" 2>/dev/null || true
 	rm -f "$(DESTDIR)$(DATADIR)/applications/$(APP_ID).desktop"
 	rm -f "$(DESTDIR)$(DATADIR)/metainfo/$(APP_ID).metainfo.xml"
 	rm -f "$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg"
@@ -215,7 +230,7 @@ uninstall:
 # A tarball laid out like a prefix (bin/, share/), so
 # `sudo tar -xzf FILE -C /usr/local --strip-components=1` installs it.
 TAR_NAME := blossom-$(VERSION)-linux-$(ARCH)
-dist: $(addprefix $(RELEASE)/,$(BINS))
+dist: $(addprefix $(RELEASE)/,$(BINS)) llama
 	rm -rf "$(DIST)/$(TAR_NAME)"
 	$(MAKE) --no-print-directory install DESTDIR="$(CURDIR)/$(DIST)/$(TAR_NAME)" PREFIX=
 	tar --owner=0 --group=0 -C "$(DIST)" -czf "$(DIST)/$(TAR_NAME).tar.gz" "$(TAR_NAME)"
@@ -224,7 +239,7 @@ dist: $(addprefix $(RELEASE)/,$(BINS))
 
 DEB_ROOT := $(DIST)/deb
 DEB_FILE := $(DIST)/blossom_$(VERSION)_$(DEB_ARCH).deb
-deb: $(addprefix $(RELEASE)/,$(BINS))
+deb: $(addprefix $(RELEASE)/,$(BINS)) llama
 	rm -rf "$(DEB_ROOT)"
 	$(MAKE) --no-print-directory install DESTDIR="$(CURDIR)/$(DEB_ROOT)" PREFIX=/usr
 	rm -rf "$(DEB_ROOT)/usr/share/licenses"
@@ -239,7 +254,7 @@ deb: $(addprefix $(RELEASE)/,$(BINS))
 
 APPDIR   := $(DIST)/AppDir
 APPIMAGE := $(DIST)/Blossom-$(VERSION)-$(ARCH).AppImage
-appimage: $(addprefix $(RELEASE)/,$(BINS))
+appimage: $(addprefix $(RELEASE)/,$(BINS)) llama
 	rm -rf "$(APPDIR)"
 	$(MAKE) --no-print-directory install DESTDIR="$(CURDIR)/$(APPDIR)" PREFIX=/usr
 	ln -s usr/bin/blossom "$(APPDIR)/AppRun"
@@ -254,10 +269,11 @@ appimage: $(addprefix $(RELEASE)/,$(BINS))
 MAC_DIR  := $(DIST)/macos-$(MAC_ARCH)
 MAC_APP  := $(MAC_DIR)/Blossom.app
 DMG      := $(DIST)/Blossom-$(VERSION)-macos-$(MAC_ARCH).dmg
-macos-app: $(addprefix $(RELEASE)/,$(BINS))
+macos-app: $(addprefix $(RELEASE)/,$(BINS)) llama
 	rm -rf "$(MAC_DIR)"
 	$(INSTALL) -d "$(MAC_APP)/Contents/MacOS" "$(MAC_APP)/Contents/Resources" "$(MAC_DIR)/Blossom.iconset"
 	$(INSTALL) -m755 $(addprefix $(RELEASE)/,$(BINS)) "$(MAC_APP)/Contents/MacOS/"
+	cp -RP "$(LLAMA)" "$(MAC_APP)/Contents/Resources/llama"
 	sed 's/@VERSION@/$(VERSION)/' packaging/macos/Info.plist > "$(MAC_APP)/Contents/Info.plist"
 	for s in 16 32 128 256 512; do \
 	  cp assets/icons/$$s.png "$(MAC_DIR)/Blossom.iconset/icon_$${s}x$${s}.png" && \

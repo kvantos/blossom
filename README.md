@@ -46,7 +46,7 @@ a C compiler and `make`.
 ```sh
 git clone https://github.com/kvantos/blossom.git
 cd blossom
-make            # builds both programs (release mode)
+make            # builds both programs, fetches llama.cpp (62 MB) for summaries
 make install    # installs them for you, under ~/.local
 ```
 
@@ -115,8 +115,18 @@ Everything runs on your computer.
 
 You can type a question as you would ask it ("what is left for the crosswalk
 task"): notes with the words that matter come first, and Blossom says when no
-note has them. If something seems to be missing from the results, **Settings →
+note has them. Notes and imported emails are read to the end, with their
+parent headings and, for an email, who sent it and when; the result shows the
+line that fits. If something seems to be missing from the results, **Settings →
 Search by meaning → Read all notes again** starts over.
+
+**Answer**, above the results, has a language model on your computer write a
+short answer from the closest notes, with the words it rests on and a link
+to the note. When the notes don't say, it says so. It is a small model and
+can be wrong, so check the quote. "What is left for the crosswalk task"
+needs no model: Blossom lists the open tasks and unchecked boxes under that
+heading. The model is the one that writes summaries, chosen in **Settings →
+Import**.
 
 #### Choosing a model
 
@@ -239,8 +249,8 @@ while you look at it; save when you like, and the summary goes in when it's
 ready. Importing the same file twice opens the first note instead.
 
 - **Summaries** come from a small model downloaded the first time it's
-  needed: SmolLM3 3B (1.9 GB, the default, Apache-2.0) or LFM2 2.6B (1.6 GB,
-  LFM Open License). **Settings → Import** shows each one's licence, can
+  needed: SmolLM3 3B (1.9 GB, the default, Apache-2.0), Gemma 4 E2B (3.1 GB,
+  over 100 languages, Apache-2.0) or LFM2 2.6B (1.6 GB, LFM Open License). **Settings → Import** shows each one's licence, can
   download it ahead of time, or uses a server such as Ollama instead, or
   turns summaries off. To install one by hand, see
   [below](#installing-a-summary-model-by-hand).
@@ -269,32 +279,35 @@ From the command line, `blsm import FILE…` does the same (`--no-summary`,
 ```toml
 [import]
 template = "i"          # the capture template imports use
-# summary = "smollm3"   # or "lfm2", "server", "off"
+# summary = "smollm3"   # or "gemma4", "lfm2", "server", "off"
+# graphics = "auto"     # or "on", "off": a graphics card for that model
 # ocr = "auto"          # or "builtin", "tesseract", "off"
 # languages = ["eng", "rus"]   # Tesseract's languages; default: all installed
 ```
 
+An imported note starts with the summary: what it is all about, the key
+points as a list, and the action items as checkboxes if there are any. A
+line (`-----`) stands between that and the original text.
+
 #### Installing a summary model by hand
 
-A summary model is two files from **two different** Hugging Face
-repositories: the model itself (`.gguf`), and `tokenizer.json`, which the
-GGUF repository doesn't have. Put both in one folder, then choose it with
-**Settings → Import → Install from folder…**, where each file is also a
-download link. For SmolLM3:
+A model is one file. Download it, then choose its folder with **Settings →
+Import → Install from folder…**, where the file is also a download link:
 
-```sh
-mkdir -p ~/Downloads/smollm3 && cd ~/Downloads/smollm3
-curl -LO https://huggingface.co/unsloth/SmolLM3-3B-GGUF/resolve/a7bc17204c8a326d6bd6e466e076959eddae2025/SmolLM3-3B-Q4_K_M.gguf
-curl -LO https://huggingface.co/HuggingFaceTB/SmolLM3-3B/resolve/a07cc9a04f16550a088caea529712d1d335b0ac1/tokenizer.json
-```
+- SmolLM3: [SmolLM3-3B-Q4_K_M.gguf](https://huggingface.co/unsloth/SmolLM3-3B-GGUF/resolve/a7bc17204c8a326d6bd6e466e076959eddae2025/SmolLM3-3B-Q4_K_M.gguf)
+- Gemma 4 E2B: [gemma-4-E2B-it-Q4_K_M.gguf](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/0314792d7f1f7e229411f620751375812bb9faf2/gemma-4-E2B-it-Q4_K_M.gguf)
+- LFM2: [LFM2-2.6B-Q4_K_M.gguf](https://huggingface.co/LiquidAI/LFM2-2.6B-GGUF/resolve/a759abdc5955d4ca97763e5cb7ff3940589ba898/LFM2-2.6B-Q4_K_M.gguf)
 
-For LFM2:
+#### What runs the model
 
-```sh
-mkdir -p ~/Downloads/lfm2 && cd ~/Downloads/lfm2
-curl -LO https://huggingface.co/LiquidAI/LFM2-2.6B-GGUF/resolve/a759abdc5955d4ca97763e5cb7ff3940589ba898/LFM2-2.6B-Q4_K_M.gguf
-curl -LO https://huggingface.co/LiquidAI/LFM2-2.6B/resolve/36ed799f7024ef169ba92ffe184821835e15cc66/tokenizer.json
-```
+[llama.cpp](https://github.com/ggml-org/llama.cpp) comes with Blossom's
+packages and runs the summary and answer models. **Settings → Import →
+Graphics card** says whether it uses one: *Automatic* does when the computer
+has a separate card (through Vulkan on Linux) or Apple Silicon, and leaves
+out graphics built into a processor, which are usually slower than the
+processor itself. On Apple Silicon it needs macOS 13.3 or newer. If you
+build Blossom for another kind of processor, it uses `llama-server` from
+your `PATH`; a server such as Ollama works everywhere.
 
 ### Editing a note
 

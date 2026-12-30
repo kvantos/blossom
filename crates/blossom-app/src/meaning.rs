@@ -474,8 +474,15 @@ impl State {
         let (Some(e), Some(store), Some(ask)) = (&self.embedder, &self.store, &self.ask) else {
             return;
         };
-        match store.search(e.as_ref(), &ask.words, &ask.candidates, LIMIT) {
-            Ok(hits) => {
+        let found = store
+            .search(e.as_ref(), &ask.words, &ask.candidates, LIMIT)
+            .and_then(|hits| {
+                let most = blossom_semantic::PASSAGES;
+                let passages = store.passages(e.as_ref(), &ask.words, &ask.candidates, most)?;
+                Ok((hits, passages))
+            });
+        match found {
+            Ok((hits, passages)) => {
                 let results = SearchResults {
                     query: ask.query.clone(),
                     meaning: true,
@@ -492,6 +499,12 @@ impl State {
                         })
                         .collect(),
                     absent: blossom_semantic::absent_words(&ask.words, &ask.candidates),
+                    ground: crate::answers::Ground::new(
+                        &ask.words,
+                        &ask.candidates,
+                        passages,
+                        blossom_semantic::open_tasks(&ask.words, &ask.candidates),
+                    ),
                 };
                 (self.out)(Event::Search(Arc::new(results)));
             }

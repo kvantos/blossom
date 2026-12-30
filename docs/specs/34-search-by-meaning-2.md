@@ -25,7 +25,7 @@ A question typed as you would ask it ("what is left for crosswalk task") finds t
 - [x] Read all notes again (test `refresh_reads_every_note_again`) → R1
 
 ## Review of the search by meaning code (2026-12-30)
-Fixed here: the first two are R2 and R3. Left for S35, since both change what is stored:
+Fixed here: the first two are R2 and R3. Left for S35, since both change what is stored; done there as R1 to R1b the same day, except tags and status:
 - A heading is one vector made from its first 256 tokens (about 180 words). What a long note says further down, or most of an imported file, can't be found by meaning.
 - A vector knows only the heading's own title and text: not its parent headings, file, tags or status. "Load the 2025 file" under *Crosswalk* doesn't know it is about the crosswalk, and "what is left" can't prefer open tasks.
 - Text before a file's first heading isn't searched by meaning at all (it is by words).

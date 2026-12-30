@@ -128,11 +128,17 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 # api_key_env = "OPENAI_API_KEY"
 
 [import]
-# Summaries of imported documents and emails. Built in (downloaded once, on
-# first use): smollm3 (steady, in the document's language, 1.9 GB, Apache-2.0)
-# or lfm2 (most detailed in English, 1.6 GB, LFM Open License). Or server (an
-# OpenAI-compatible server such as Ollama) or off (link and title only).
+# What writes summaries of imported documents and emails, and answers from your
+# notes. Built in (downloaded once, on first use): smollm3 (steady, in the
+# document's language, 1.9 GB, Apache-2.0), gemma4 (fastest, over 100 languages,
+# 3.1 GB, Apache-2.0) or lfm2 (most detailed in English, 1.6 GB, LFM Open
+# License). Or server (an OpenAI-compatible server such as Ollama) or off (link
+# and title only).
 # summary = "smollm3"
+
+# Whether the built-in ones run on a graphics card: auto (a separate card, or
+# Apple Silicon), on (any) or off.
+# graphics = "auto"
 
 # The key of a [[capture]] template to use for imports, with placeholders
 # %:from %:to %:subject %:date %:file %a %(summary) %(body). Default: a heading

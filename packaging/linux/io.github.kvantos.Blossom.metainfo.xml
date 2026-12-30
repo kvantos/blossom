@@ -12,7 +12,7 @@
     </p>
     <ul>
       <li>Outline, reading view and a section editor that changes only what you edit</li>
-      <li>Search with Orgzly-style queries, or by meaning</li>
+      <li>Search with Orgzly-style queries, or by meaning, with answers from your notes</li>
       <li>An agenda by week, month, quarter or year, with a timeline of ongoing work</li>
       <li>Capture into the open file; move headings by dragging, with undo</li>
       <li>Inline images and diagrams stored as Excalidraw files</li>
@@ -40,8 +40,15 @@
         model from a folder says where each of its files comes from, with
         links to download them.</p>
         <p>Search by meaning understands questions, no longer lists unrelated
-        notes when nothing matches, and can read all notes again. Bold and
+        notes when nothing matches, reads long notes and imported emails to
+        the end, and can read all notes again. Bold and
         italic text in imported emails is written the way Org reads it.</p>
+        <p>Answer, above the results of a search by meaning, writes a short
+        answer from your notes, with the words it rests on. Asking what is
+        left for a task lists what is still open.</p>
+        <p>Summaries of imported files have key points and action items, and
+        a line between them and the original text. They are written faster,
+        by Gemma 4 too, and with a graphics card if there is one.</p>
       </description>
     </release>
     <release version="0.6.2" date="2026-12-29">

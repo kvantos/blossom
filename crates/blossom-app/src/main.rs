@@ -6,6 +6,7 @@
 //! in it back there (see `blossom_vault::config::edit`).
 
 mod agenda;
+mod answers;
 mod app;
 mod capture_editor;
 mod cjk;

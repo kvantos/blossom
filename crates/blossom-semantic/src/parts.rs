@@ -131,7 +131,7 @@ pub(crate) fn bodies(n: &Note) -> Vec<String> {
 
 /// About how many tokens a model makes of `text`, whichever model: a
 /// little high, so that parts aren't too long.
-fn tokens(text: &str) -> f32 {
+pub(crate) fn tokens(text: &str) -> f32 {
     text.chars()
         .map(|c| match c {
             ' ' => 0.02,
@@ -175,6 +175,10 @@ fn cut_up(text: &str) -> Vec<String> {
                 close(&mut part, &mut out);
                 size = 0.0;
             }
+            continue;
+        }
+        // The line under a summary (S36 R8) says nothing.
+        if line.len() >= 5 && line.bytes().all(|b| b == b'-') {
             continue;
         }
         if line.starts_with("#+begin_") || line.starts_with("#+end_") {

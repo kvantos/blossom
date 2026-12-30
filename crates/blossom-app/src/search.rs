@@ -68,6 +68,12 @@ pub struct Pane<'a> {
     pub today: NaiveDate,
     /// How results are filtered and ordered (S21 R7).
     pub arrange: Arrange<'a>,
+    /// The answer to the search, once asked for (S35).
+    pub asked: Option<&'a crate::answers::Asked>,
+    /// What writes answers.
+    pub by: Option<blossom_semantic::Summarizer>,
+    /// The language model's download: MB done and in all.
+    pub downloading: Option<(u64, u64)>,
 }
 
 /// The heading list's filter chips and an order, applied to results
@@ -162,15 +168,7 @@ pub fn view<'a>(
         earlier("Earlier searches", matches(pane.history, query), &mut parts);
     }
     if meaning {
-        meaning_view(
-            input,
-            status,
-            results,
-            current,
-            today,
-            &pane.arrange,
-            &mut parts,
-        );
+        meaning_view(input, status, results, current, pane, &mut parts);
     } else if input.trim().is_empty() {
         examples(
             "Type words to find headings, or filter:",
@@ -257,10 +255,10 @@ fn meaning_view<'a>(
     status: Option<&'a Status>,
     results: Option<&'a SearchResults>,
     current: Option<(&'a str, Selected)>,
-    today: NaiveDate,
-    arrange: &Arrange<'_>,
+    pane: &Pane<'a>,
     parts: &mut Vec<Element<'a, Message>>,
 ) {
+    let (today, arrange) = (pane.today, &pane.arrange);
     if let Some(s) = status
         && let Some(panel) = status_view(s)
     {
@@ -287,6 +285,13 @@ fn meaning_view<'a>(
     let reading = matches!(status, Some(Status::Loading | Status::Embedding { .. }));
     if !reading && let Some(line) = absent_line(&r.absent) {
         parts.push(text(line).size(13).into());
+    }
+    let answer = crate::answers::view(&r.ground, pane.asked, pane.by.as_ref(), pane.downloading);
+    // Nothing found: only what is left to do, or an answer asked for.
+    if (!r.notes.is_empty() || r.ground.left.is_some() || pane.asked.is_some())
+        && let Some(a) = answer
+    {
+        parts.push(a);
     }
     if r.notes.is_empty() {
         // While reading, the status above says so; results follow.

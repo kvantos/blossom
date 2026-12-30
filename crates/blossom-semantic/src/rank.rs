@@ -62,6 +62,8 @@ const FILLER: &[&str] = &[
     "do",
     "does",
     "done",
+    "email",
+    "emails",
     "find",
     "for",
     "from",
@@ -240,7 +242,7 @@ fn unspaced(word: &str) -> bool {
 }
 
 /// The words of `text`, in lower case.
-fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !(c.is_alphanumeric() || "'’_-".contains(c)))
         .map(|w| {
             w.trim_matches(|c: char| !c.is_alphanumeric())
@@ -255,12 +257,22 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 fn telling(query: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let all: Vec<String> = words(query).filter(|w| seen.insert(w.clone())).collect();
-    let tell: Vec<String> = all
-        .iter()
-        .filter(|w| !FILLER.contains(&w.as_str()) && (w.chars().count() > 1 || unspaced(w)))
-        .cloned()
-        .collect();
+    let tell = subject(query);
     if tell.is_empty() { all } else { tell }
+}
+
+/// The words of `query` that say what it is about, each once; may be none.
+pub(crate) fn subject(query: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    words(query)
+        .filter(|w| !FILLER.contains(&w.as_str()) && (w.chars().count() > 1 || unspaced(w)))
+        .filter(|w| seen.insert(w.clone()))
+        .collect()
+}
+
+/// Whether `text` holds every one of `tell`.
+pub(crate) fn holds_all(text: &str, tell: &[String]) -> bool {
+    held_in(text, tell).iter().all(|h| *h)
 }
 
 /// Whether two words are one but for the ending (column, columns), or
@@ -319,6 +331,40 @@ pub fn absent_words(query: &str, notes: &[Note]) -> Vec<String> {
         tell.retain(|_| !has.next().unwrap_or(false));
     }
     tell
+}
+
+/// `found` (parts and their texts) ordered by closeness and by how many of
+/// the query's telling words they hold, rare words counting more.
+#[allow(clippy::cast_precision_loss)] // counts of parts
+pub(crate) fn closest_parts<'a>(found: &[(Hit, &'a str)], query: &str) -> Vec<(Hit, &'a str)> {
+    let scores: Vec<f32> = found.iter().map(|(h, _)| h.score).collect();
+    let Spread { mean, sd, .. } = Spread::of(&scores);
+    let tell = telling(query);
+    let holds: Vec<Vec<bool>> = found.iter().map(|(_, t)| held_in(t, &tell)).collect();
+    let weights: Vec<f32> = (0..tell.len())
+        .map(|w| match holds.iter().filter(|h| h[w]).count() {
+            0 => 0.0,
+            having => (1.0 + found.len() as f32 / having as f32).ln(),
+        })
+        .collect();
+    let all: f32 = weights.iter().sum();
+    let mut ranked: Vec<(f32, (Hit, &str))> = found
+        .iter()
+        .zip(&holds)
+        .map(|(f, holds)| {
+            let own: f32 = holds
+                .iter()
+                .zip(&weights)
+                .filter(|(has, _)| **has)
+                .map(|(_, w)| w)
+                .sum();
+            let coverage = if all > 0.0 { own / all } else { 0.0 };
+            let z = (f.0.score - mean) / sd.max(f32::EPSILON);
+            (z + WORDS_WORTH * coverage, *f)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ranked.into_iter().map(|(_, f)| f).collect()
 }
 
 /// The line of the note's part `part` that says most about `query`: the
@@ -532,6 +578,7 @@ mod tests {
             telling("What is left for crosswalk-2025 task?"),
             ["crosswalk-2025"]
         );
+        assert_eq!(telling("email from Marta"), ["marta"]);
         assert_eq!(telling("what is left"), ["what", "is", "left"]);
         let n = notes(&["买牛奶和面包"]);
         assert_eq!(held(&n[0], &telling("牛奶")), [true]);

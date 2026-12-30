@@ -6,7 +6,7 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use blossom_index::NoteIndex;
-use blossom_semantic::{Summarizer, Summary};
+use blossom_semantic::{Summarizer, Summary, summarise};
 use blossom_vault::config::{self, Config};
 
 /// Writes summaries, loading the model with the first one.
@@ -17,7 +17,9 @@ pub struct Writer {
     /// The vault's tags, most used first.
     tags: Vec<String>,
     #[cfg(feature = "builtin-model")]
-    model: Option<blossom_semantic::Summariser>,
+    model: Option<blossom_semantic::LocalModel>,
+    #[cfg(feature = "builtin-model")]
+    graphics: blossom_semantic::Graphics,
 }
 
 impl Writer {
@@ -46,6 +48,8 @@ impl Writer {
             tags: tags.into_iter().map(|(t, _)| t).collect(),
             #[cfg(feature = "builtin-model")]
             model: None,
+            #[cfg(feature = "builtin-model")]
+            graphics: blossom_semantic::Graphics::from_config(&config.import),
         }))
     }
 
@@ -57,8 +61,7 @@ impl Writer {
     pub fn summarise(&mut self, title: &str, text: &str) -> Result<Summary, String> {
         match &self.how {
             Summarizer::Server(settings) => {
-                blossom_semantic::summarise_with_server(settings, title, text, &self.tags)
-                    .map_err(|e| e.to_string())
+                summarise(settings, title, text, &self.tags, &|| false).map_err(|e| e.to_string())
             }
             Summarizer::Off => Err("summaries are off".into()),
             Summarizer::Builtin(m) => self.builtin(*m, title, text),
@@ -78,13 +81,12 @@ impl Writer {
             }
             eprintln!("blsm: loading the {} summary model", m.display_name());
             self.model = Some(
-                blossom_semantic::Summariser::load(m, &self.data_dir).map_err(|e| e.to_string())?,
+                blossom_semantic::LocalModel::load(m, &self.data_dir, self.graphics, &|| false)
+                    .map_err(|e| e.to_string())?,
             );
         }
-        let model = self.model.as_mut().ok_or("no model")?;
-        model
-            .summarise(title, text, &self.tags, &|| false)
-            .map_err(|e| e.to_string())
+        let model = self.model.as_ref().ok_or("no model")?;
+        summarise(model, title, text, &self.tags, &|| false).map_err(|e| e.to_string())
     }
 
     #[cfg(not(feature = "builtin-model"))]
