@@ -403,7 +403,7 @@ mod tests {
             server_model: Some("m".into()),
             ..Default::default()
         };
-        let how = Summarizer::from_config(&config).unwrap();
+        let how = Summarizer::from_config(&config, None).unwrap();
         let mut s = Summaries::default();
         let (written, got) = ask(&mut s, how, PathBuf::new());
         let got = got.unwrap();

@@ -249,9 +249,10 @@ while you look at it; save when you like, and the summary goes in when it's
 ready. Importing the same file twice opens the first note instead.
 
 - **Summaries** come from a small model downloaded the first time it's
-  needed: SmolLM3 3B (1.9 GB, the default, Apache-2.0), Gemma 4 E2B (3.1 GB,
-  over 100 languages, Apache-2.0) or LFM2 2.6B (1.6 GB, LFM Open License). **Settings → Import** shows each one's licence, can
-  download it ahead of time, or uses a server such as Ollama instead, or
+  needed: Gemma 4 E2B (3.1 GB, the default, over 100 languages, Apache-2.0),
+  SmolLM3 3B (1.9 GB, Apache-2.0; still used if you already have it and chose
+  nothing else) or LFM2 2.6B (1.6 GB, LFM Open License). **Settings →
+  Import** shows each one's licence, can download it ahead of time, or uses a server such as Ollama instead, or
   turns summaries off. To install one by hand, see
   [below](#installing-a-summary-model-by-hand).
 - **Scans and pictures** are read before they are summarised. The built-in
@@ -279,7 +280,7 @@ From the command line, `blsm import FILE…` does the same (`--no-summary`,
 ```toml
 [import]
 template = "i"          # the capture template imports use
-# summary = "smollm3"   # or "gemma4", "lfm2", "server", "off"
+# summary = "gemma4"    # or "smollm3", "lfm2", "server", "off"
 # graphics = "auto"     # or "on", "off": a graphics card for that model
 # ocr = "auto"          # or "builtin", "tesseract", "off"
 # languages = ["eng", "rus"]   # Tesseract's languages; default: all installed

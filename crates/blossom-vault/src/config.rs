@@ -165,11 +165,11 @@ pub struct AppearanceConfig {
 
 /// `[import]`: how imported files get their summaries (S20 R15) and are
 /// read when scanned (R13). None of it is needed: the defaults are the
-/// `SmolLM3` summary model and OCR by whatever is installed.
+/// Gemma 4 summary model and OCR by whatever is installed.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ImportConfig {
-    /// `smollm3` (default), `gemma4`, `lfm2`, `server` or `off`; also
+    /// `gemma4` (default), `smollm3`, `lfm2`, `server` or `off`; also
     /// writes answers (S35).
     pub summary: Option<String>,
     /// Whether the built-in models use a graphics card: `auto` (default),

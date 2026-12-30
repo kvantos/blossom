@@ -13,7 +13,7 @@ Summaries and answers come faster, can use a graphics card, and can use Gemma 4.
 - R4 Where the package has no llama.cpp (another processor, a build from source without it), a `llama-server` on PATH is used; without one the message says so and that a server (Ollama) works too.
 
 ### The models
-- R5 **Gemma 4 E2B** joins SmolLM3 and LFM2 for summaries and answers: 3.1 GB, Apache-2.0, over 100 languages. SmolLM3 stays the default.
+- R5 **Gemma 4 E2B** joins SmolLM3 and LFM2 for summaries and answers: 3.1 GB, Apache-2.0, over 100 languages. It is the default. With no model chosen and only SmolLM3 already downloaded, SmolLM3 goes on being used: an update never asks for another download.
 - R6 A model is one file now: the GGUF file holds its tokenizer. "Install from folder…" needs only that file; a folder with the old two still works, and a model already downloaded stays.
 
 ### The summary
@@ -66,3 +66,4 @@ Hi Sergey, …
 
 ## Decisions
 - 2026-12-30 (user): llama.cpp for the answer model; Gemma 4 for summaries and answers; summary apart from the original text, key points as a list, action items when there are any, conclusions; all of it in 0.6.3.
+- 2026-12-30 (user): Gemma 4 is the default for new installs, after the try-out (faster, and better answers).

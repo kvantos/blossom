@@ -67,7 +67,7 @@ Bring an email, PDF or office document into your notes. The original is kept in 
     - Gemma 3 1B copied the documents and broke down on the long one: out.
     - Phi-4-mini: candle 0.11 can't run it (tied output weights, partial rotation): out.
   - **Chosen (user, 2026-12-01):**
-    - `smollm3`, the default: SmolLM3-3B, 1.9 GB, English, French, Spanish, German, Italian, Portuguese (and it kept Russian and Chinese), Apache-2.0.
+    - `smollm3`, the default until 0.6.3 (now `gemma4`, [S36](36-llama-and-clearer-summaries.md) R5): SmolLM3-3B, 1.9 GB, English, French, Spanish, German, Italian, Portuguese (and it kept Russian and Chinese), Apache-2.0.
     - `lfm2`: LFM2-2.6B, 1.6 GB, the most detailed in English, LFM Open License (free under $10M a year in company revenue).
     - Qwen3 and Gemma aren't built in. Server covers bigger models; its default becomes Ollama's `gemma3:4b`.
     - The bake-off's extra code (Qwen3, Gemma 3 and Phi loaders) is removed.

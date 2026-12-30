@@ -129,12 +129,12 @@ pub const TEMPLATE: &str = r#"# Blossom's settings, read by the app and by `blsm
 
 [import]
 # What writes summaries of imported documents and emails, and answers from your
-# notes. Built in (downloaded once, on first use): smollm3 (steady, in the
-# document's language, 1.9 GB, Apache-2.0), gemma4 (fastest, over 100 languages,
-# 3.1 GB, Apache-2.0) or lfm2 (most detailed in English, 1.6 GB, LFM Open
+# notes. Built in (downloaded once, on first use): gemma4 (fastest, over 100
+# languages, 3.1 GB, Apache-2.0), smollm3 (steady, in the document's language,
+# 1.9 GB, Apache-2.0; the default if it is already downloaded) or lfm2 (most detailed in English, 1.6 GB, LFM Open
 # License). Or server (an OpenAI-compatible server such as Ollama) or off (link
 # and title only).
-# summary = "smollm3"
+# summary = "gemma4"
 
 # Whether the built-in ones run on a graphics card: auto (a separate card, or
 # Apple Silicon), on (any) or off.

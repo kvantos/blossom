@@ -16,12 +16,12 @@ use crate::{SemanticError, ServerSettings};
 /// Chosen by the summary bake-off (S20 design): stable summaries first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SummaryModel {
-    /// SmolLM3-3B, the default: ~1.9 GB, writes in the document's
+    /// SmolLM3-3B, the default before 0.6.3: ~1.9 GB, writes in the document's
     /// language, Apache-2.0.
     SmolLm3,
     /// LFM2-2.6B: ~1.6 GB, the most detailed in English, LFM Open License.
     Lfm2,
-    /// Gemma 4 E2B: ~3.1 GB, the fastest and most languages, Apache-2.0
+    /// Gemma 4 E2B, the default: ~3.1 GB, the fastest and most languages, Apache-2.0
     /// (S36 R5).
     Gemma4,
 }
@@ -57,10 +57,23 @@ impl SummaryFile {
 impl SummaryModel {
     /// Every built-in summary model, the default first.
     pub const ALL: [SummaryModel; 3] = [
-        SummaryModel::SmolLm3,
         SummaryModel::Gemma4,
+        SummaryModel::SmolLm3,
         SummaryModel::Lfm2,
     ];
+
+    /// The model used when none is chosen: Gemma 4, or `SmolLM3` (the
+    /// default before) when that is the one already in `data_dir`, so an
+    /// update never asks for another download (S36 R5).
+    #[must_use]
+    pub fn unchosen(data_dir: Option<&Path>) -> SummaryModel {
+        let there = |m: SummaryModel| data_dir.is_some_and(|d| m.is_downloaded(d));
+        if there(SummaryModel::SmolLm3) && !there(SummaryModel::Gemma4) {
+            SummaryModel::SmolLm3
+        } else {
+            SummaryModel::Gemma4
+        }
+    }
 
     /// The config name.
     #[must_use]
@@ -197,15 +210,21 @@ pub enum Summarizer {
 pub const DEFAULT_CHAT_MODEL: &str = "gemma3:4b";
 
 impl Summarizer {
-    /// The choice in `[import]`: `summary = "smollm3"` (the default),
-    /// `gemma4`, `lfm2`, `server` (with `server`, `server_model`,
-    /// `api_key_env`) or `off`.
+    /// The choice in `[import]`: `summary = "gemma4"`, `smollm3`,
+    /// `lfm2`, `server` (with `server`, `server_model`,
+    /// `api_key_env`) or `off`; without one, what
+    /// [`SummaryModel::unchosen`] finds in `data_dir`.
     ///
     /// # Errors
     ///
     /// For an unknown name, or an `api_key_env` that isn't set.
-    pub fn from_config(c: &blossom_vault::config::ImportConfig) -> Result<Summarizer, String> {
-        let name = c.summary.as_deref().unwrap_or("smollm3").trim();
+    pub fn from_config(
+        c: &blossom_vault::config::ImportConfig,
+        data_dir: Option<&Path>,
+    ) -> Result<Summarizer, String> {
+        let Some(name) = c.summary.as_deref().map(str::trim) else {
+            return Ok(Summarizer::Builtin(SummaryModel::unchosen(data_dir)));
+        };
         if let Some(m) = SummaryModel::from_name(name) {
             return Ok(Summarizer::Builtin(m));
         }
@@ -233,7 +252,7 @@ impl Summarizer {
             }));
         }
         Err(format!(
-            "[import] summary: unknown \"{name}\" (smollm3, gemma4, lfm2, server or off)"
+            "[import] summary: unknown \"{name}\" (gemma4, smollm3, lfm2, server or off)"
         ))
     }
 }
@@ -755,6 +774,29 @@ pub(crate) mod tests {
 
     fn tags(t: &[&str]) -> Vec<String> {
         t.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn the_default_keeps_a_model_already_there() {
+        // S36 R5.
+        let dir = tempfile::tempdir().unwrap();
+        let there = |m: SummaryModel| {
+            let f = m.dir(dir.path()).join(m.file().file.name);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            // As long as the real one, taking no room.
+            let f = std::fs::File::create(f).unwrap();
+            f.set_len(m.file().file.size).unwrap();
+        };
+        let mut c = blossom_vault::config::ImportConfig::default();
+        let used = |c: &_| Summarizer::from_config(c, Some(dir.path())).unwrap();
+        assert_eq!(used(&c), Summarizer::Builtin(SummaryModel::Gemma4));
+        there(SummaryModel::SmolLm3);
+        assert_eq!(used(&c), Summarizer::Builtin(SummaryModel::SmolLm3));
+        there(SummaryModel::Gemma4);
+        assert_eq!(used(&c), Summarizer::Builtin(SummaryModel::Gemma4));
+        c.summary = Some("smollm3".into());
+        assert_eq!(used(&c), Summarizer::Builtin(SummaryModel::SmolLm3));
+        assert_eq!(SummaryModel::unchosen(None), SummaryModel::Gemma4);
     }
 
     #[test]

@@ -223,11 +223,15 @@ impl SummaryChoice {
             .collect()
     }
 
-    /// The choice `[import] summary` names; an unknown name is `None`.
-    pub fn from_config(summary: Option<&str>) -> Option<SummaryChoice> {
+    /// The choice `[import] summary` names, or the default (which depends
+    /// on the models in `data_dir`); an unknown name is `None`.
+    pub fn from_config(
+        summary: Option<&str>,
+        data_dir: Option<&std::path::Path>,
+    ) -> Option<SummaryChoice> {
         let Some(name) = summary.map(|m| m.trim().to_ascii_lowercase()) else {
             return Some(SummaryChoice::Builtin(
-                blossom_semantic::SummaryModel::ALL[0],
+                blossom_semantic::SummaryModel::unchosen(data_dir),
             ));
         };
         match name.as_str() {

@@ -1069,9 +1069,11 @@ impl App {
     /// its server (S20 R15).
     fn on_import_setting(&mut self, m: settings_panel::ImportSetting) -> Task<Message> {
         use settings_panel::ImportSetting;
-        let chosen =
-            settings_panel::SummaryChoice::from_config(self.config.import.summary.as_deref())
-                .and_then(settings_panel::SummaryChoice::builtin);
+        let chosen = settings_panel::SummaryChoice::from_config(
+            self.config.import.summary.as_deref(),
+            self.data_dir().as_deref(),
+        )
+        .and_then(settings_panel::SummaryChoice::builtin);
         match m {
             ImportSetting::Summary(c) => {
                 self.write_config(&[edit::Change::set(Some("import"), "summary", c.name())]);
@@ -1245,13 +1247,18 @@ impl App {
         ])
     }
 
+    /// Where downloaded models are kept.
+    fn data_dir(&self) -> Option<PathBuf> {
+        self.template.data_dir.clone().or_else(config::data_dir)
+    }
+
     /// Starts reading an import being captured (S20 R11, R13): its scan
     /// first, then its summary; at once, or after the summary model's
     /// download. Nothing when there is no scan to read and summaries are
     /// off or the file gave no text.
     fn start_reading(&mut self, prepared: &blossom_vault::Prepared) -> Task<Message> {
         use blossom_semantic::Summarizer;
-        let how = match Summarizer::from_config(&self.config.import) {
+        let how = match Summarizer::from_config(&self.config.import, self.data_dir().as_deref()) {
             Ok(how) => how,
             Err(e) => {
                 self.say(format!("No summary: {e}"));
@@ -1374,14 +1381,16 @@ impl App {
     /// The summary model's download ended (`failed` says why not): the
     /// job waiting for it starts, or says why it can't.
     fn summary_model_ready(&mut self, failed: Option<&String>) -> Task<Message> {
+        let data_dir = self.data_dir();
         let Some(s) = self.capture.as_mut().and_then(|c| c.summary.as_mut()) else {
             return Task::none();
         };
         let Some(job) = s.waiting.take() else {
             return Task::none();
         };
-        let mut how = blossom_semantic::Summarizer::from_config(&self.config.import)
-            .unwrap_or(blossom_semantic::Summarizer::Off);
+        let mut how =
+            blossom_semantic::Summarizer::from_config(&self.config.import, data_dir.as_deref())
+                .unwrap_or(blossom_semantic::Summarizer::Off);
         if let Some(e) = failed {
             if job.scan.is_none() {
                 s.failed = Some(format!(
@@ -1394,7 +1403,7 @@ impl App {
         }
         s.since = Instant::now();
         let (id, cancel) = (s.id, s.cancel.clone());
-        match self.template.data_dir.clone().or_else(config::data_dir) {
+        match data_dir {
             Some(dir) => self.run_summary(id, how, dir, job, cancel),
             None => Task::none(),
         }
@@ -1447,7 +1456,8 @@ impl App {
     /// Has the answer asked for written, when its model is there.
     fn write_answer(&mut self) -> Task<Message> {
         use blossom_semantic::{Graphics, Summarizer};
-        let how = Summarizer::from_config(&self.config.import).unwrap_or(Summarizer::Off);
+        let how = Summarizer::from_config(&self.config.import, self.data_dir().as_deref())
+            .unwrap_or(Summarizer::Off);
         let data_dir = self.template.data_dir.clone().or_else(config::data_dir);
         let (Some(a), Some(data_dir)) = (&mut self.asked, data_dir) else {
             return Task::none();
@@ -1598,8 +1608,11 @@ impl App {
             writing: settings_panel::WritingFields::new(&self.config.writing),
             import: {
                 let import = &self.config.import;
-                let summary = settings_panel::SummaryChoice::from_config(import.summary.as_deref())
-                    .filter(|c| settings_panel::SummaryChoice::offered().contains(c));
+                let summary = settings_panel::SummaryChoice::from_config(
+                    import.summary.as_deref(),
+                    self.data_dir().as_deref(),
+                )
+                .filter(|c| settings_panel::SummaryChoice::offered().contains(c));
                 settings_panel::ImportState {
                     summary,
                     saved_server: (
@@ -5163,7 +5176,11 @@ impl App {
                                 .asked
                                 .as_ref()
                                 .filter(|a| a.query == self.search_query.trim()),
-                            by: blossom_semantic::Summarizer::from_config(&self.config.import).ok(),
+                            by: blossom_semantic::Summarizer::from_config(
+                                &self.config.import,
+                                self.data_dir().as_deref()
+                            )
+                            .ok(),
                             downloading: self.summary_download.as_ref().map(|d| (d.done, d.total)),
                         },
                         self.search_meaning,
@@ -7135,9 +7152,9 @@ mod tests {
         let _ = a.view();
         // No choice written: the default model.
         assert_eq!(
-            SummaryChoice::from_config(a.config.import.summary.as_deref()),
+            SummaryChoice::from_config(a.config.import.summary.as_deref(), Some(dir.path())),
             Some(SummaryChoice::Builtin(
-                blossom_semantic::SummaryModel::SmolLm3
+                blossom_semantic::SummaryModel::Gemma4
             ))
         );
         let _ = a.update(import(ImportSetting::Summary(SummaryChoice::Server)));
@@ -8214,14 +8231,14 @@ mod tests {
         }));
         assert!(a.summary_download.is_some(), "the download started");
         let import = |m| Message::Setting(Setting::Import(m));
-        let _ = a.update(import(settings_panel::ImportSetting::Progress(120, 1933)));
+        let _ = a.update(import(settings_panel::ImportSetting::Progress(120, 3107)));
         let s = a.capture.as_ref().unwrap().summary.as_ref().unwrap();
         assert_eq!(
             s.status(Instant::now()),
-            "Downloading the summary model: 120 of 1933 MB"
+            "Downloading the summary model: 120 of 3107 MB"
         );
         let _ = a.update(import(settings_panel::ImportSetting::Downloaded(Ok(
-            "SmolLM3 3B".into(),
+            "Gemma 4 E2B".into(),
         ))));
         let s = a.capture.as_ref().unwrap().summary.as_ref().unwrap();
         assert!(s.waiting.is_none());

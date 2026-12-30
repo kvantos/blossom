@@ -29,7 +29,7 @@ impl Writer {
     ///
     /// A bad `[import]` setting.
     pub fn new(config: &Config, index: &NoteIndex) -> Result<Option<Writer>, Box<dyn Error>> {
-        let how = Summarizer::from_config(&config.import)?;
+        let how = Summarizer::from_config(&config.import, config::data_dir().as_deref())?;
         if how == Summarizer::Off {
             return Ok(None);
         }

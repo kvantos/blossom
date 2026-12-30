@@ -28,6 +28,9 @@ const GRAMMAR: &str = r#"root ::= "Quote: " line "\nNote: " [1-9] "\nAnswers the
 line ::= [^\n]{1,500}
 "#;
 
+/// How the prompt has a missing answer said, in lower case.
+const NO: &str = "the notes don't say";
+
 /// An answer, or that there is none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Answer {
@@ -107,7 +110,10 @@ fn part<'a>(said: &'a str, label: &str) -> Option<&'a str> {
 fn read(said: &str, passages: &[Passage]) -> Answer {
     let yes =
         part(said, "answers the question").is_some_and(|a| a.to_lowercase().starts_with("yes"));
-    let text = part(said, "answer").filter(|_| yes).unwrap_or_default();
+    // SmolLM3 says yes now and then, and then that the notes don't say.
+    let text = part(said, "answer")
+        .filter(|a| yes && !a.to_lowercase().replace('’', "'").starts_with(NO))
+        .unwrap_or_default();
     let named = part(said, "note")
         .and_then(|n| n.trim_start_matches('#').parse::<usize>().ok())
         .and_then(|n| n.checked_sub(1))
@@ -319,6 +325,9 @@ mod tests {
             quote: Some("Green.".into()),
             source: Some(0),
         };
+        assert_eq!(ask(said, &p).0, closest);
+        let said = "Quote: Green.\nNote: 1\nAnswers the question: yes\n\
+                    Answer: The notes don't say.";
         assert_eq!(ask(said, &p).0, closest);
         let said = "Quote: Black.\nNote: 1\nAnswers the question: no";
         assert_eq!(ask(said, &p).0, Answer::default());
