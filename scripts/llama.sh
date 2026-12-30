@@ -68,7 +68,8 @@ else
   for f in "$work/src"/llama-server "$work/src"/lib*; do
     case "${f##*/}" in
       *-impl.*) [ "${f##*/libllama-server-impl.}" != "$f" ] || continue ;;
-      libggml-rpc*) continue ;;
+      # Computing on other computers: a plug-in on Linux, linked in on macOS.
+      libggml-rpc*.so*) continue ;;
     esac
     cp -P "$f" "$work/out/"
   done

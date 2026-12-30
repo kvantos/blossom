@@ -47,7 +47,7 @@ Hi Sergey, …
 ```
 
 ## Design
-- **llama.cpp**: its official builds (MIT), pinned by version and SHA-256 like the models, put into the packages by `scripts/llama.sh`: `lib/blossom/llama/` on Linux, `Contents/Resources/llama/` on macOS. Linux x86_64 (Vulkan build; runs with glibc 2.34, picks the code for the processor when it starts, and leaves Vulkan out when the computer has none) and macOS arm64 (needs macOS 13.3). There is none for Intel Macs, so the release builds that one from the same version's source, for the processor only. Needs `libgomp1` and `libssl3` on Debian.
+- **llama.cpp**: its official builds (MIT), pinned by version and SHA-256 like the models, put into the packages by `scripts/llama.sh`: `lib/blossom/llama/` on Linux, `Contents/Resources/llama/` on macOS. Linux x86_64 (Vulkan build; runs with glibc 2.34, picks the code for the processor when it starts, and leaves Vulkan out when the computer has none) and macOS arm64 (needs macOS 13.3). There is none for Intel Macs, so the release builds that one from the same version's source, for the processor only. Needs `libgomp1` and `libssl3` on Debian. On macOS the server is linked to every library of the build, `libggml-rpc` too, which is only a plug-in on Linux.
   - *Not linked into Blossom* (the `llama-cpp-2` crate): the try-out build took over 10 minutes with other work running, needs clang and CMake everywhere, and a failed check inside llama.cpp ends the whole program.
 - `llama.rs` starts `llama-server` with `--host 127.0.0.1`, a free port, `LLAMA_API_KEY`, `--offline --no-ui --reasoning off -np 1 -c 4096`, and `--device none` without a graphics card. A small `sh` around it waits on a pipe from Blossom and stops the server when the pipe closes.
 - Which card (R3): Linux `/sys/bus/pci/devices`: NVIDIA; AMD with 4 GB or more of its own memory; Intel anywhere but at `00:02.0`. macOS: `aarch64`.
@@ -55,6 +55,7 @@ Hi Sergey, …
 - Speed on the user's laptop, one question with six passages: SmolLM3 in candle 71 s, in llama.cpp about 37 s; Gemma 4 E2B 13 s.
 
 - Small models mix up who is asked: Gemma told the sender to sign the contract they had sent, and wrote English summaries of Russian and Chinese letters. So the prompt names the email's sender and reader (when there is one reader), and the language when its letters tell.
+- Action items on the 12 test documents: Gemma 4 named the right person each time in the emails. SmolLM3 told a guest to book a room already booked and the building's manager to store water; LFM2 told the sender to sign, and made up tasks for the booking and the rules. One more reason for the default.
 
 ## Tasks
 - [x] `llama.rs`: find, start, ask, stop → R1, R2, R4 (tests `llama::tests`; `summaries_from_a_real_model` with `BLOSSOM_SUMMARY_GGUF`)
