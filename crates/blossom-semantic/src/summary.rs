@@ -33,6 +33,23 @@ pub struct SummaryFile {
     pub file: ModelFile,
 }
 
+impl SummaryFile {
+    /// The folder of its pinned revision on Hugging Face.
+    #[must_use]
+    pub fn base(&self) -> String {
+        format!(
+            "https://huggingface.co/{}/resolve/{}",
+            self.repo, self.revision
+        )
+    }
+
+    /// Where to download exactly this file (S26 R2a).
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("{}/{}", self.base(), self.file.name)
+    }
+}
+
 impl SummaryModel {
     /// Every built-in summary model, the default first.
     pub const ALL: [SummaryModel; 2] = [SummaryModel::SmolLm3, SummaryModel::Lfm2];

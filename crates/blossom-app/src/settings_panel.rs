@@ -298,8 +298,8 @@ pub enum ImportSetting {
     /// Installing it finished: its name, or why not.
     #[cfg_attr(not(feature = "builtin-model"), allow(dead_code))] // nothing to install
     Installed(Result<String, String>),
-    /// Open a web page (a model's licence).
-    OpenLink(&'static str),
+    /// Open a web page (a model's licence, or a file of it).
+    OpenLink(String),
     /// How scans are read (S20 R13).
     Ocr(blossom_semantic::ocr::OcrChoice),
 }
@@ -1027,7 +1027,7 @@ fn import_section<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message>
                     button(text(licence).size(12).style(|t: &iced::Theme| text::Style {
                         color: Some(style::link(t))
                     }))
-                    .on_press(send_import(ImportSetting::OpenLink(url)))
+                    .on_press(send_import(ImportSetting::OpenLink(url.into())))
                     .padding(0)
                     .style(button::text),
                     "Downloading the model means accepting its licence",
@@ -1216,7 +1216,7 @@ fn ocr_choices<'a>(p: &'a Panel, s: &ImportState<'a>) -> Element<'a, Message> {
                 button(text(licence).size(12).style(|t: &iced::Theme| text::Style {
                     color: Some(style::link(t))
                 }))
-                .on_press(send_import(ImportSetting::OpenLink(url)))
+                .on_press(send_import(ImportSetting::OpenLink(url.into())))
                 .padding(0)
                 .style(button::text),
             ]
@@ -1285,17 +1285,46 @@ fn summary_model_state<'a>(
         ]
         .spacing(8),
         text(format!(
-            "Without internet here, or from a backup: put {} in one folder and choose it with \
-             “Install from folder…”. Blossom checks each file. They come from {}.",
-            m.files().map(|f| f.file.name).join(" and "),
-            m.files()
-                .map(|f| format!("huggingface.co/{} (revision {})", f.repo, &f.revision[..7]))
-                .join(" and "),
+            "Without internet here, or from a backup: put these {} files in one folder and \
+             choose it with “Install from folder…”. Blossom checks each file. Click one to \
+             download it:",
+            m.files().len(),
+        ))
+        .size(12)
+        .style(dim),
+        Column::from_iter(m.files().into_iter().map(summary_file_link)).spacing(4),
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// A summary model's file as a link that downloads it, and the repository
+/// it comes from: each file has its own (S26 R2a).
+fn summary_file_link<'a>(f: blossom_semantic::SummaryFile) -> Element<'a, Message> {
+    row![
+        button(
+            text(f.file.name)
+                .size(12)
+                .style(|t: &iced::Theme| text::Style {
+                    color: Some(style::link(t))
+                })
+        )
+        .on_press(send_import(ImportSetting::OpenLink(format!(
+            "{}?download=true",
+            f.url()
+        ))))
+        .padding(0)
+        .style(button::text),
+        text(format!(
+            "from huggingface.co/{} (revision {})",
+            f.repo,
+            &f.revision[..7]
         ))
         .size(12)
         .style(dim),
     ]
-    .spacing(8)
+    .spacing(4)
+    .align_y(iced::Center)
     .into()
 }
 

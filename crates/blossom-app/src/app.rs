@@ -1132,7 +1132,7 @@ impl App {
             | ImportSetting::InstallFrom(_)
             | ImportSetting::Installed(_)) => return self.on_summary_install(m, chosen),
             ImportSetting::OpenLink(url) => {
-                if let Err(e) = open_externally(url) {
+                if let Err(e) = open_externally(&url) {
                     self.say(format!("Couldn't open {url}: {e}"));
                 }
             }

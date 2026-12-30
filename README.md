@@ -237,7 +237,8 @@ ready. Importing the same file twice opens the first note instead.
   needed: SmolLM3 3B (1.9 GB, the default, Apache-2.0) or LFM2 2.6B (1.6 GB,
   LFM Open License). **Settings → Import** shows each one's licence, can
   download it ahead of time, or uses a server such as Ollama instead, or
-  turns summaries off.
+  turns summaries off. To install one by hand, see
+  [below](#installing-a-summary-model-by-hand).
 - **Scans and pictures** are read before they are summarised. The built-in
   reader handles English (12 MB, downloaded the first time). For other
   languages install [Tesseract](https://tesseract-ocr.github.io/) with
@@ -266,6 +267,28 @@ template = "i"          # the capture template imports use
 # summary = "smollm3"   # or "lfm2", "server", "off"
 # ocr = "auto"          # or "builtin", "tesseract", "off"
 # languages = ["eng", "rus"]   # Tesseract's languages; default: all installed
+```
+
+#### Installing a summary model by hand
+
+A summary model is two files from **two different** Hugging Face
+repositories: the model itself (`.gguf`), and `tokenizer.json`, which the
+GGUF repository doesn't have. Put both in one folder, then choose it with
+**Settings → Import → Install from folder…**, where each file is also a
+download link. For SmolLM3:
+
+```sh
+mkdir -p ~/Downloads/smollm3 && cd ~/Downloads/smollm3
+curl -LO https://huggingface.co/unsloth/SmolLM3-3B-GGUF/resolve/a7bc17204c8a326d6bd6e466e076959eddae2025/SmolLM3-3B-Q4_K_M.gguf
+curl -LO https://huggingface.co/HuggingFaceTB/SmolLM3-3B/resolve/a07cc9a04f16550a088caea529712d1d335b0ac1/tokenizer.json
+```
+
+For LFM2:
+
+```sh
+mkdir -p ~/Downloads/lfm2 && cd ~/Downloads/lfm2
+curl -LO https://huggingface.co/LiquidAI/LFM2-2.6B-GGUF/resolve/a759abdc5955d4ca97763e5cb7ff3940589ba898/LFM2-2.6B-Q4_K_M.gguf
+curl -LO https://huggingface.co/LiquidAI/LFM2-2.6B/resolve/36ed799f7024ef169ba92ffe184821835e15cc66/tokenizer.json
 ```
 
 ### Editing a note
