@@ -1,6 +1,6 @@
 # S36 Local models through llama.cpp, Gemma 4, clearer summaries
 
-Status: **Agreed** (user, 2026-12-30), for 0.6.3. Changes [S00](00-foundations.md), [S20](20-import-files-and-emails.md) and [S26](26-small-fixes-2026-12-29.md); [S35](35-answers-from-notes.md) builds on it.
+Status: **Done**, released in 0.6.3 (agreed by the user, 2026-12-30). Changes [S00](00-foundations.md), [S20](20-import-files-and-emails.md) and [S26](26-small-fixes-2026-12-29.md); [S35](35-answers-from-notes.md) builds on it.
 
 ## Goal
 Summaries and answers come faster, can use a graphics card, and can use Gemma 4. An imported email or document says at a glance what it is about, what matters and what there is to do, and where the original text starts.
@@ -62,7 +62,7 @@ Hi Sergey, …
 - [x] Graphics card choice and setting → R3 (`graphics::tests`)
 - [x] Gemma 4 E2B; one file per model → R5, R6
 - [x] Summary form, grammar, reading it, layout with the line → R7–R10 (`summary::tests`, `with_summary`)
-- [ ] Packages: tar.gz, deb, AppImage, Arch, both dmg → R1 (written; `make install` tried on Arch; the release workflow builds the rest and starts llama.cpp in each but the Intel one)
+- [x] Packages: tar.gz, deb, AppImage, Arch, both dmg → R1 (the release workflow starts llama.cpp from the deb, the Arch package and on Apple Silicon; the Intel one was only looked into)
 - [x] README, metainfo
 
 ## Decisions

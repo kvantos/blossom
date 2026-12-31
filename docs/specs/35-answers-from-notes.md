@@ -1,6 +1,6 @@
 # S35 Answers from your notes
 
-Status: **Agreed** (user, 2026-12-30), for 0.6.3; built. Builds on [S34](34-search-by-meaning-2.md) and the models of [S36](36-llama-and-clearer-summaries.md).
+Status: **Done**, released in 0.6.3 (agreed by the user, 2026-12-30). Builds on [S34](34-search-by-meaning-2.md) and the models of [S36](36-llama-and-clearer-summaries.md).
 
 ## Goal
 Ask "what columns did we agree on for the crosswalk?" and get the answer itself, with the notes it comes from, on your own computer.
